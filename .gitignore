@@ -44,3 +44,24 @@ Car hacking dataset/
 info/
 can_noniid_data
 PUF_CP_IDS_Dataset_Documentation.docx
+
+# Ignore Python cache
+__pycache__/
+*.pyc
+# Virtual Environments
+.venv/
+venv/
+
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+PUF_CP_IDS_Dataset_Documentation.docx
+
+# Node
+node_modules/
+dist/
+.env
+
+# Local cloud storage (encrypted weight payloads)
+local_cloud_storage/

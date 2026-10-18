@@ -222,6 +222,82 @@ class WebSocketAdapter(CloudAdapter):
         logger.info(f"[WebSocketAdapter] OTA batch streamed for vehicle {vehicle_id}.")
         return True
 
+class LocalStorageAdapter(CloudAdapter):
+    """
+    Local Storage Adapter that writes encrypted envelopes to disk.
+    Acts as a drop-in replacement for cloud adapters when no external cloud is configured.
+    Stores envelopes as JSON metadata files + encrypted binary payloads in a local directory.
+    """
+
+    def __init__(self, storage_dir: str = None):
+        self.storage_dir = storage_dir or os.getenv("LOCAL_STORAGE_DIR", os.path.join(os.path.dirname(__file__), "local_cloud_storage"))
+        self.connected = False
+        self.sent_count = 0
+
+    def connect(self) -> bool:
+        os.makedirs(self.storage_dir, exist_ok=True)
+        self.connected = True
+        logger.info(f"[LocalStorageAdapter] Storage directory ready: {self.storage_dir}")
+        return True
+
+    def send(self, secure_envelope: dict) -> bool:
+        if not self.connected:
+            self.connect()
+
+        self.sent_count += 1
+        vehicle_id = secure_envelope.get("vehicle_id", "unknown")
+        payload_id = secure_envelope.get("payload_id", f"env_{self.sent_count}")
+
+        # Create vehicle-specific subdirectory
+        vehicle_dir = os.path.join(self.storage_dir, f"vehicle_{vehicle_id}")
+        os.makedirs(vehicle_dir, exist_ok=True)
+
+        # Write the envelope metadata as JSON
+        envelope_path = os.path.join(vehicle_dir, f"{payload_id}.json")
+        with open(envelope_path, "w") as f:
+            json.dump(secure_envelope, f, indent=2, default=str)
+
+        logger.info(f"[LocalStorageAdapter] Envelope #{self.sent_count} stored at: {envelope_path}")
+        logger.info(f"   Vehicle ID  : {vehicle_id}")
+        logger.info(f"   Payload Type: {secure_envelope.get('payload_type')}")
+        logger.info(f"   Signature   : {str(secure_envelope.get('signature', ''))[:16]}...")
+        return True
+
+    def request_join(self, vehicle_id: str) -> dict:
+        if not self.connected:
+            self.connect()
+        import random
+        logger.info(f"[LocalStorageAdapter] Local auth: Vehicle {vehicle_id} authorized for local storage")
+        return {"status": "authorized", "challenge": random.randint(10000, 99999)}
+
+    def send_proof(self, vehicle_id: str, challenge: int, signature: str) -> bool:
+        logger.info(f"[LocalStorageAdapter] Local proof accepted for vehicle {vehicle_id}")
+        return True
+
+    def list_stored_envelopes(self, vehicle_id: str = None) -> list:
+        """Lists all stored envelope files, optionally filtered by vehicle_id."""
+        results = []
+        if not os.path.exists(self.storage_dir):
+            return results
+
+        search_dirs = []
+        if vehicle_id:
+            vdir = os.path.join(self.storage_dir, f"vehicle_{vehicle_id}")
+            if os.path.exists(vdir):
+                search_dirs.append(vdir)
+        else:
+            for name in os.listdir(self.storage_dir):
+                full = os.path.join(self.storage_dir, name)
+                if os.path.isdir(full):
+                    search_dirs.append(full)
+
+        for d in search_dirs:
+            for fname in os.listdir(d):
+                if fname.endswith(".json"):
+                    results.append(os.path.join(d, fname))
+        return results
+
+
 class AdapterFactory:
     """
     Factory class to instantiate Cloud Adapters based on environment configuration or explicit type.
@@ -241,6 +317,9 @@ class AdapterFactory:
         elif adapter_type == "websocket" or adapter_type == "ws":
             url = endpoint_url or "ws://localhost:8080/ws/edge"
             return WebSocketAdapter(endpoint_url=url)
+        elif adapter_type == "local":
+            storage_dir = endpoint_url  # Reuse endpoint_url param as storage dir path
+            return LocalStorageAdapter(storage_dir=storage_dir)
         elif adapter_type == "mock":
             url = endpoint_url or "mock://cloud-gateway"
             return MockCloudAdapter(endpoint_url=url)

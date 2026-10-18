@@ -1,5 +1,5 @@
-pypuf
-numpy
-torch
-cryptography
-matplotlib
+pypuf==3.2
+numpy>=1.26.0
+cryptography>=42.0.0
+torch>=2.0.0
+matplotlib
