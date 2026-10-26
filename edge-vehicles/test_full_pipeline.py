@@ -20,10 +20,11 @@ from privacy_filter import (
     clip_weight_deltas, add_gaussian_noise, topk_sparsify,
     apply_privacy_filter, state_dict_to_bytes, bytes_to_state_dict,
 )
-from secure_envelope import SecurePayloadEnvelope
-from cloud_adapter import AdapterFactory, LocalStorageAdapter
-from crypto_signer import CryptographicSigner
-from puf_simulator import VehiclePUF
+from src.security.secure_envelope import SecurePayloadEnvelope
+from src.network.cloud_adapter import AdapterFactory, LocalStorageAdapter
+from src.security.crypto_signer import CryptographicSigner
+from src.security.puf_simulator import VehiclePUF
+from src.network.gateway_verifier import GatewaySecurityVerifier
 
 
 class TestCipherEngine(unittest.TestCase):
@@ -302,6 +303,11 @@ class TestFullPipelineIntegration(unittest.TestCase):
         self.assertEqual(envelope["payload_type"], "WEIGHT_FILE")
         self.assertIn("encrypted_payload", envelope)
         self.assertIn("ciphertext_b64", envelope["encrypted_payload"])
+
+        # 5b. Verify envelope using GatewaySecurityVerifier
+        verifier = GatewaySecurityVerifier()
+        is_valid, msg = verifier.verify_envelope(envelope)
+        self.assertTrue(is_valid, f"Gateway rejected valid binary envelope: {msg}")
 
         # 6. Decrypt the payload
         decrypted_path = SecurePipeline.receive_and_decrypt(

@@ -225,7 +225,7 @@ def plot_metrics(uniqueness_hd: list, reliability_hd: list, output_path: str):
     )
 
     plt.savefig(output_path, dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
-    print(f"\n[Visualizer] ✓ Graph saved to: {output_path}")
+    print(f"\n[Visualizer] [OK] Graph saved to: {output_path}")
     plt.close()
 
 

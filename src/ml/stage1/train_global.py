@@ -82,9 +82,11 @@ def main():
         'interval-attacks': 9
     }
     
-    dataset_dir = r"e:\capstone-2027\can_noniid_data"
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    default_dataset = os.path.join(repo_root, "can_noniid_data")
+    dataset_dir = os.getenv("CAN_DATASET_DIR", default_dataset)
     csv_files = glob.glob(os.path.join(dataset_dir, "**", "*.csv"), recursive=True)
-    print(f"Found {len(csv_files)} CSV files across all vehicles and attack types.")
+    print(f"Found {len(csv_files)} CSV files across all vehicles and attack types at: {dataset_dir}")
     
     all_datasets = []
     # Build the Massive Dataset
@@ -140,8 +142,9 @@ def main():
         print(f"==> Epoch {epoch+1} Complete | Average Loss: {total_loss/len(dataloader):.4f} | Accuracy: {acc:.2f}%\n")
         
     # Save the robust model
-    os.makedirs(r"e:\capstone-2027\src\ml\models", exist_ok=True)
-    save_path = r"e:\capstone-2027\src\ml\models\stage1_cnn1d_model.pth"
+    models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
+    os.makedirs(models_dir, exist_ok=True)
+    save_path = os.path.join(models_dir, "stage1_cnn1d_model.pth")
     torch.save(model.state_dict(), save_path)
     print(f"SUCCESS: Robust Baseline Model saved to {save_path}")
 

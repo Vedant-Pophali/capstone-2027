@@ -57,6 +57,9 @@ public class SecurityConfig {
                         // --- Public auth endpoints ---
                         .requestMatchers("/api/auth/**").permitAll()
 
+                        // --- PUF hardware authentication & CRP enrollment ---
+                        .requestMatchers("/api/puf/**").permitAll()
+
                         // --- Dashboard: read-only, public ---
                         .requestMatchers(HttpMethod.GET, "/api/dashboard/**").permitAll()
 

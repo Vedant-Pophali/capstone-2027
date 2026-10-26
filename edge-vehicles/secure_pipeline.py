@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from cipher_engine import derive_aes_key, encrypt_weights, decrypt_weights
 from privacy_filter import apply_privacy_filter, state_dict_to_bytes, bytes_to_state_dict
-from secure_envelope import SecurePayloadEnvelope
+from src.security.secure_envelope import SecurePayloadEnvelope
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("SecurePipeline")
@@ -122,9 +122,9 @@ class SecurePipeline:
         success = adapter.send(envelope)
 
         if success:
-            logger.info("[Pipeline] ✓ Weight transmission completed securely.")
+            logger.info("[Pipeline] [OK] Weight transmission completed securely.")
         else:
-            logger.error("[Pipeline] ✗ Weight transmission FAILED.")
+            logger.error("[Pipeline] [X] Weight transmission FAILED.")
 
         return success
 
@@ -146,9 +146,9 @@ class SecurePipeline:
         success = adapter.send(envelope)
 
         if success:
-            logger.info("[Pipeline] ✓ Threat alert transmitted securely.")
+            logger.info("[Pipeline] [OK] Threat alert transmitted securely.")
         else:
-            logger.error("[Pipeline] ✗ Threat alert transmission FAILED.")
+            logger.error("[Pipeline] [X] Threat alert transmission FAILED.")
 
         return success
 

@@ -92,10 +92,10 @@ def enroll_vehicle(vehicle_id: str, count: int, endpoint: str) -> int:
         with urllib.request.urlopen(req, timeout=30) as resp:
             result = json.loads(resp.read())
             stored = result.get("stored", 0)
-            print(f"[Factory] ✓ Vehicle {vehicle_id}: {stored} CRPs stored in SQLite.")
+            print(f"[Factory] [OK] Vehicle {vehicle_id}: {stored} CRPs stored in SQLite.")
             return stored
     except Exception as e:
-        print(f"[Factory] ✗ Failed to upload CRPs for vehicle {vehicle_id}: {e}")
+        print(f"[Factory] [X] Failed to upload CRPs for vehicle {vehicle_id}: {e}")
         return 0
 
 

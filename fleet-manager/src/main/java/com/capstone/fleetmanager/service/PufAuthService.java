@@ -97,10 +97,10 @@ public class PufAuthService {
         }
 
         Optional<ChallengeResponsePair> crpOpt = crpRepository
-                .findFirstByVehicleIdAndStatus(vehicleId, "UNUSED");
+                .findFirstByVehicleIdAndChallengeAndStatus(vehicleId, String.valueOf(challenge), "UNUSED");
 
         if (crpOpt.isEmpty()) {
-            log.warn("[PufAuth] CRP not found during verify for vehicle {}.", vehicleId);
+            log.warn("[PufAuth] CRP for challenge {} not found during verify for vehicle {}.", challenge, vehicleId);
             return false;
         }
 

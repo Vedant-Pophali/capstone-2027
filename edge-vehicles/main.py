@@ -84,10 +84,32 @@ class VehicleNode:
                 print("[!] GATING MECHANISM: State not VERIFIED. Telemetry LOCKED. Shutting down.")
                 return False
 
-            print("[+] ✓ GATE OPEN — Hardware identity confirmed. Telemetry pipeline unlocked.")
+            print("[+] [OK] GATE OPEN -- Hardware identity confirmed. Telemetry pipeline unlocked.")
 
-            # 4. Construct Payload using Scalable Factory (Simulates SNN ML payload computation)
-            #    Note: PayloadFactory bridges to the ML pipeline; src/ml is never modified here.
+            # 4. Construct Payload: Check if real ML checkpoint exists for WEIGHT_FILE transmission
+            candidate_paths = [
+                os.getenv("MODEL_PATH", ""),
+                os.path.join(os.path.dirname(__file__), "..", "src", "ml", "models", "stage4_zero_day_adapted.pth"),
+                os.path.join(os.path.dirname(__file__), "..", "src", "ml", "models", "stage4_global_model.pth"),
+                os.path.join(os.path.dirname(__file__), "..", "src", "ml", "models", "stage1_cnn1d_model.pth"),
+            ]
+            real_model_path = next((p for p in candidate_paths if p and os.path.exists(p)), None)
+
+            if payload_type == "WEIGHT_FILE" and real_model_path:
+                print(f"[*] Engaging SecurePipeline with real ML checkpoint: {real_model_path}")
+                print("[*] Flow: Local Weights -> Privacy Filter (DP) -> HKDF -> AES-256-GCM -> Secure Binary Envelope")
+                from secure_pipeline import SecurePipeline
+                pipeline = SecurePipeline()
+                success = pipeline.process_weights(
+                    pth_path=real_model_path,
+                    session_key_hex=self.session_key,
+                    vehicle_id=self.vehicle_id,
+                    challenge_seed=cloud_challenge,
+                    adapter=self.adapter
+                )
+                return success
+
+            # Telemetry / Alert Payload (Simulated SNN alert or telemetry status)
             raw_payload = PayloadFactory.build(payload_type)
 
             # 5. Wrap into Secure Payload Envelope with Anti-Replay Nonce/Timestamp + HMAC Signature
