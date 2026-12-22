@@ -18,7 +18,13 @@ public interface CrpRepository extends JpaRepository<ChallengeResponsePair, Long
     /**
      * Fetch exactly one unused CRP for a vehicle.
      */
-    Optional<ChallengeResponsePair> findFirstByVehicleIdAndStatus(String vehicleId, String status);
+    Optional<ChallengeResponsePair> findFirstByVehicleIdAndStatusOrderByIdAsc(String vehicleId, String status);
+
+    boolean existsByVehicleIdAndChallenge(String vehicleId, String challenge);
+
+    Optional<ChallengeResponsePair> findByVehicleIdAndChallenge(String vehicleId, String challenge);
+
+    java.util.List<ChallengeResponsePair> findByVehicleId(String vehicleId);
 
     /**
      * Count remaining unused CRPs — used by the OTA threshold monitor.

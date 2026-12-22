@@ -34,6 +34,7 @@ public class PufAuthService {
     private static final long OTA_THRESHOLD = 500;
 
     private final CrpRepository crpRepository;
+    private final AuditEventPublisher auditEventPublisher;
 
     /**
      * In-memory map of active join sessions: vehicleId → issued challenge.
@@ -41,8 +42,9 @@ public class PufAuthService {
      */
     private final ConcurrentHashMap<String, String> activeSessionChallenges = new ConcurrentHashMap<>();
 
-    public PufAuthService(CrpRepository crpRepository) {
+    public PufAuthService(CrpRepository crpRepository, AuditEventPublisher auditEventPublisher) {
         this.crpRepository = crpRepository;
+        this.auditEventPublisher = auditEventPublisher;
     }
 
     // -------------------------------------------------------------------------
@@ -56,10 +58,11 @@ public class PufAuthService {
      * @return Map with keys: "status", "challenge" (or "reason" if rejected)
      */
     public Map<String, Object> requestJoin(String vehicleId) {
-        Optional<ChallengeResponsePair> crpOpt = crpRepository.findFirstByVehicleIdAndStatus(vehicleId, "UNUSED");
+        Optional<ChallengeResponsePair> crpOpt = crpRepository.findFirstByVehicleIdAndStatusOrderByIdAsc(vehicleId, "UNUSED");
 
         if (crpOpt.isEmpty()) {
             log.warn("[PufAuth] No unused CRPs available for vehicle {}. Rejecting join.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", "", "no unused enrolled CRP available");
             return Map.of("status", "rejected", "reason", "No CRPs available. OTA re-enrollment required.");
         }
 
@@ -67,7 +70,10 @@ public class PufAuthService {
         activeSessionChallenges.put(vehicleId, crp.getChallenge());
 
         log.info("[PufAuth] Challenge issued to vehicle {}: {}", vehicleId, crp.getChallenge());
-        return Map.of("status", "authorized", "challenge", Integer.parseInt(crp.getChallenge()));
+        auditEventPublisher.publishPufResult(vehicleId, "PUF_CHALLENGE_ISSUED", crp.getChallenge(), "enrolled challenge issued");
+        Object challengeValue = crp.getChallenge().matches("[0-9]{1,10}")
+                ? Integer.valueOf(crp.getChallenge()) : crp.getChallenge();
+        return Map.of("status", "authorized", "challenge", challengeValue);
     }
 
     // -------------------------------------------------------------------------
@@ -88,39 +94,64 @@ public class PufAuthService {
      * @return true if verification passes, false otherwise.
      */
     @Transactional
-    public boolean verifyProof(String vehicleId, int challenge, String submittedSignature) {
+    public boolean verifyProof(String vehicleId, String challenge, String submittedSignature, String submittedResponse) {
         String issuedChallenge = activeSessionChallenges.get(vehicleId);
 
-        if (issuedChallenge == null || !issuedChallenge.equals(String.valueOf(challenge))) {
+        if (issuedChallenge == null || !issuedChallenge.equals(challenge)) {
             log.warn("[PufAuth] Challenge mismatch for vehicle {}. Possible replay attack.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "challenge mismatch or replay");
             return false;
         }
 
         Optional<ChallengeResponsePair> crpOpt = crpRepository
-                .findFirstByVehicleIdAndStatus(vehicleId, "UNUSED");
+                .findFirstByVehicleIdAndStatusOrderByIdAsc(vehicleId, "UNUSED");
 
         if (crpOpt.isEmpty()) {
             log.warn("[PufAuth] CRP not found during verify for vehicle {}.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "expected CRP unavailable");
             return false;
         }
 
         ChallengeResponsePair crp = crpOpt.get();
         String expectedSessionKey = crp.getExpectedResponseHash();
+        String expectedResponse = crp.getExpectedResponse();
+        boolean responseMatches = false;
+        if (submittedResponse != null && submittedResponse.matches("(?i)[0-9a-f]{8}")) {
+            String normalizedResponse = submittedResponse.toLowerCase(Locale.ROOT);
+            if (expectedResponse != null) {
+                responseMatches = MessageDigest.isEqual(expectedResponse.toLowerCase(Locale.ROOT).getBytes(), normalizedResponse.getBytes());
+            } else {
+                responseMatches = MessageDigest.isEqual(expectedSessionKey.getBytes(), sha256BytesHex(normalizedResponse).getBytes());
+            }
+            if (expectedResponse != null) {
+                auditEventPublisher.publishPufComparison(vehicleId, challenge,
+                        expectedResponse, normalizedResponse, responseMatches);
+            }
+        }
 
         // Reconstruct the expected HMAC signature as the Python edge node computed it:
         // SHA256( JSON({"heartbeat": <challenge>}) + session_key )
-        String payload = "{\"heartbeat\": " + challenge + "}";
+        String payload = challenge.length() <= 10 && challenge.matches("[0-9]+")
+                ? "{\"heartbeat\": " + challenge + "}"
+                : "{\"heartbeat\": \"" + challenge + "\"}";
         String expectedSignature = sha256Hex(payload + expectedSessionKey);
 
-        if (!MessageDigest.isEqual(expectedSignature.getBytes(), submittedSignature.getBytes())) {
+        boolean signatureMatches = MessageDigest.isEqual(expectedSignature.getBytes(), submittedSignature.getBytes());
+        if (!responseMatches || !signatureMatches) {
             log.warn("[PufAuth] Signature mismatch for vehicle {}. Unauthorized.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge,
+                    responseMatches ? "proof signature mismatch" : "PUF response mismatch");
             return false;
         }
+
+        auditEventPublisher.publishPufResult(vehicleId, "PUF_RESPONSE_VERIFIED", challenge,
+                "submitted proof matches the enrolled response hash");
 
         // Atomically consume this CRP so it can never be replayed
         int updated = crpRepository.consumeChallenge(vehicleId, crp.getChallenge());
         if (updated == 0) {
             log.warn("[PufAuth] Race condition: CRP already consumed for vehicle {}.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "CRP already consumed");
             return false;
         }
 
@@ -128,6 +159,8 @@ public class PufAuthService {
         activeSessionChallenges.remove(vehicleId);
 
         log.info("[PufAuth] Vehicle {} successfully verified. CRP consumed.", vehicleId);
+        auditEventPublisher.publishPufResult(vehicleId, "CRP_CONSUMED", challenge, "challenge marked consumed; replay blocked");
+        auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_SUCCESS", challenge, "expected PUF response matched");
         checkOtaThreshold(vehicleId);
         return true;
     }
@@ -207,6 +240,16 @@ public class PufAuthService {
             return sb.toString();
         } catch (NoSuchAlgorithmException e) {
             throw new RuntimeException("SHA-256 not available", e);
+        }
+    }
+
+    private static String sha256BytesHex(String responseHex) {
+        try {
+            byte[] response = java.util.HexFormat.of().parseHex(responseHex);
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(response);
+            return java.util.HexFormat.of().formatHex(hash);
+        } catch (Exception e) {
+            return "invalid-response";
         }
     }
 }

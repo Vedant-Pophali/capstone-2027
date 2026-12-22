@@ -68,6 +68,8 @@ export const AuthProvider = ({ children }) => {
       }
 
       const data = await response.json();
+      // Write before navigation so authenticated data hooks can fetch on the first render.
+      localStorage.setItem('fleet_token', data.token);
       setToken(data.token);
       return { success: true };
     } catch (error) {

@@ -55,6 +55,13 @@ public class VehicleController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{id}/puf-test")
+    public ResponseEntity<Map<String, Object>> runPufTest(@PathVariable String id,
+            @RequestBody(required = false) Map<String, Boolean> body) {
+        boolean tamperResponse = body != null && Boolean.TRUE.equals(body.get("tamperResponse"));
+        return ResponseEntity.ok(vehicleService.runPufTest(id, tamperResponse));
+    }
+
     @PatchMapping("/{id}/status")
     public ResponseEntity<VehicleResponse> updateStatus(@PathVariable String id,
                                                          @RequestBody Map<String, String> body) {

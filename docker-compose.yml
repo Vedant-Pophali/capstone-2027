@@ -1,4 +1,32 @@
 services:
+  audit-db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: auditdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: mysecretpassword
+    volumes:
+      - audit-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d auditdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  audit-logger:
+    build:
+      context: ./audit-logger
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://audit-db:5432/auditdb
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=mysecretpassword
+    depends_on:
+      audit-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
   fleet-manager:
     build:
       context: ./fleet-manager
@@ -17,12 +45,17 @@ services:
       - ORCHESTRATOR_IMAGE_NAME=capstone-2027-edge-vehicle-base
       # Docker Compose creates a network named <project>_default; default project name = folder name.
       - ORCHESTRATOR_NETWORK_NAME=capstone-2027_default
+      - FLEET_MANAGER_URL=http://fleet-manager:8081/api
+      - AUDIT_SERVICE_URL=http://audit-logger:8080
+      - PUF_CRP_FILE=/app/data/puf_crp_export.csv
     volumes:
       # Mount Docker socket so Spring Boot can spin up containers dynamically
       - /var/run/docker.sock:/var/run/docker.sock
       # Persist the SQLite DB to the host
-      - ./data/fleet-manager:/app/data
+      - ./data:/app/data
     restart: unless-stopped
+    depends_on:
+      - audit-logger
 
   dashboard-client:
     build:
@@ -37,8 +70,12 @@ services:
   # The fleet-manager dynamically spins up instances of this image via Docker CLI.
   edge-vehicle-base:
     build:
-      context: ./edge-vehicles
+      context: .
+      dockerfile: edge-vehicles/Dockerfile
     environment:
       - VEHICLE_ID=1
     restart: unless-stopped
     profiles: ["disabled"]
+
+volumes:
+  audit-data:
