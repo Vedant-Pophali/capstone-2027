@@ -81,10 +81,23 @@ class ApiService {
     });
   }
 
+  runPufTest(id, tamperResponse = false) {
+    return this.request(`/vehicles/${id}/puf-test`, {
+      method: 'POST',
+      body: JSON.stringify({ tamperResponse }),
+    });
+  }
+
   // --- Dashboard ---
 
   fetchDashboardStats() {
     return this.request('/dashboard/stats');
+  }
+
+  fetchAuditEvents(limit = 50, vehicleId = '') {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (vehicleId) params.set('vehicleId', vehicleId);
+    return this.request(`/audit/events?${params.toString()}`);
   }
 }
 

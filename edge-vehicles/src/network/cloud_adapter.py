@@ -4,6 +4,7 @@ import logging
 import urllib.request
 import urllib.error
 from abc import ABC, abstractmethod
+from typing import Optional
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("CloudAdapter")
@@ -33,7 +34,7 @@ class CloudAdapter(ABC):
         pass
 
     @abstractmethod
-    def send_proof(self, vehicle_id: str, challenge: int, signature: str) -> bool:
+    def send_proof(self, vehicle_id: str, challenge: str, signature: str, response_hex: str = None) -> Optional[bool]:
         """Sends a signed proof of the challenge to the cloud. Returns True if verified."""
         pass
 
@@ -83,7 +84,7 @@ class MockCloudAdapter(CloudAdapter):
         logger.info(f"[MockCloudAdapter] Ping sent: Requesting join for Vehicle ID {vehicle_id}")
         return self.verifier.request_join(vehicle_id)
 
-    def send_proof(self, vehicle_id: str, challenge: int, signature: str) -> bool:
+    def send_proof(self, vehicle_id: str, challenge: int, signature: str, response_hex: str = None) -> bool:
         if not self.connected:
             self.connect()
         logger.info(f"[MockCloudAdapter] Proof sent: Submitting signed challenge for Verification")
@@ -105,8 +106,9 @@ class HTTPRestAdapter(CloudAdapter):
     Supports timeout and basic retry logic.
     """
 
-    def __init__(self, endpoint_url: str = "http://localhost:8080/api/edge/ingest", timeout: int = 10):
-        self.endpoint_url = endpoint_url
+    def __init__(self, endpoint_url: str = "http://localhost:8081/api", timeout: int = 10):
+        self.base_url = endpoint_url.rstrip("/")
+        self.endpoint_url = f"{self.base_url}/puf/ingest"
         self.timeout = timeout
         self.connected = False
 
@@ -142,25 +144,35 @@ class HTTPRestAdapter(CloudAdapter):
             return False
 
     def request_join(self, vehicle_id: str) -> dict:
-        # Mocking for HTTP Adapter since there's no real backend
-        logger.info(f"[HTTPRestAdapter] Mocking request join for {vehicle_id}")
-        import random
-        return {"status": "authorized", "challenge": random.randint(10000, 99999)}
+        url = f"{self.base_url}/puf/join"
+        data_bytes = json.dumps({"vehicleId": vehicle_id}).encode("utf-8")
+        req = urllib.request.Request(url, data=data_bytes, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read())
+        except Exception as e:
+            logger.error(f"[HTTPRestAdapter] request_join error: {e}")
+            return {"status": "rejected", "reason": "Fleet Manager unavailable"}
 
-    def send_proof(self, vehicle_id: str, challenge: int, signature: str) -> bool:
-        data_bytes = json.dumps({"vehicleId": vehicle_id, "challenge": challenge, "signature": signature}).encode('utf-8')
-        req = urllib.request.Request(
-            self.endpoint_url.replace("/ingest", "/puf/verify").replace("8080", "8081"),
-            data=data_bytes,
-            headers={'Content-Type': 'application/json'}
-        )
+    def send_proof(self, vehicle_id: str, challenge: str, signature: str, response_hex: str = None) -> Optional[bool]:
+        url = f"{self.base_url}/puf/verify"
+        data_bytes = json.dumps({
+            "vehicleId": vehicle_id,
+            "challenge": challenge,
+            "signature": signature,
+            "responseHex": response_hex,
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=data_bytes, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 result = json.loads(resp.read())
                 return result.get("verified", False)
+        except urllib.error.HTTPError as e:
+            logger.error(f"[HTTPRestAdapter] verify_proof returned HTTP {e.code}")
+            return None
         except Exception as e:
             logger.error(f"[HTTPRestAdapter] verify_proof error: {e}")
-            return False
+            return None
 
     def request_ota_challenge_seeds(self, vehicle_id: str) -> list:
         import random
@@ -211,7 +223,7 @@ class WebSocketAdapter(CloudAdapter):
         import random
         return {"status": "authorized", "challenge": random.randint(10000, 99999)}
 
-    def send_proof(self, vehicle_id: str, challenge: int, signature: str) -> bool:
+    def send_proof(self, vehicle_id: str, challenge: int, signature: str, response_hex: str = None) -> bool:
         return True
 
     def request_ota_challenge_seeds(self, vehicle_id: str) -> list:
@@ -236,7 +248,7 @@ class AdapterFactory:
             endpoint_url = os.getenv("CLOUD_ENDPOINT_URL")
 
         if adapter_type == "http":
-            url = endpoint_url or "http://localhost:8080/api/edge/ingest"
+            url = endpoint_url or os.getenv("FLEET_MANAGER_URL", "http://localhost:8081/api")
             return HTTPRestAdapter(endpoint_url=url)
         elif adapter_type == "websocket" or adapter_type == "ws":
             url = endpoint_url or "ws://localhost:8080/ws/edge"

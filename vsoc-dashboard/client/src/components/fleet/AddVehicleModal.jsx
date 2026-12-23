@@ -21,14 +21,14 @@ const AddVehicleModal = ({ isOpen, onClose, onSuccess }) => {
     setLoading(true);
     setSubmitError('');
     try {
-      await apiService.createVehicle({
+      const createdVehicle = await apiService.createVehicle({
         id: form.id.trim(),
         owner: form.owner.trim(),
         model: form.model.trim(),
       });
       addToast(`Vehicle #${form.id} registered — container started`, 'success');
       setForm({ id: '', owner: '', model: '' });
-      onSuccess?.();
+      await onSuccess?.(createdVehicle);
       onClose();
     } catch (err) {
       setSubmitError(err.message || 'Failed to create vehicle. Is the edge-vehicle image built?');
@@ -65,13 +65,13 @@ const AddVehicleModal = ({ isOpen, onClose, onSuccess }) => {
             name="id"
             value={form.id}
             onChange={handleChange}
-            placeholder="e.g. 42"
-            pattern="^[a-zA-Z0-9_\-]+$"
+            placeholder="101–105"
+            pattern="10[1-5]"
             required
             autoFocus
             disabled={loading}
           />
-          <div className="form-hint">Alphanumeric, hyphens, and underscores only. Becomes the container name.</div>
+          <div className="form-hint">Choose an enrolled Verilog PUF profile: vehicle IDs 101–105.</div>
         </div>
 
         <div className="form-group">

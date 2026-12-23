@@ -89,6 +89,16 @@ python scripts/factory_enrollment.py --vehicle-ids 1,2,3 --count 10000
 python scripts/visualize_hardware_metrics.py
 ```
 
+## PUF Validation and Audit Trail
+
+The dashboard's **Fleet Management** page exposes **PUF check** and **Spoof test** actions for each enrolled vehicle (IDs 101–105). The **Security audit trail** on Fleet Management and Dashboard refreshes every five seconds and shows challenge issuance, response verification or rejection, CRP consumption, and the final authentication result. The dashboard feed contains challenge hashes and outcomes only; raw response values are stored separately in the local evidence endpoint below.
+
+The Fleet Manager reads the challenge-response rows from `data/puf_crp_export.csv`. It persists fleet data in SQLite at `/app/data/fleet.db`. The Compose bind mount `./data:/app/data` keeps that database on the host and makes the Verilog CRP export available after container recreation. The audit logger's PostgreSQL data is stored separately in the named Docker volume `audit-data`.
+
+For a professor-facing record with the full challenge and both response values, use the local-only evidence endpoint after running a check: `http://localhost:8080/api/audit/puf-evidence?vehicleId=101&limit=20`. This detailed evidence is stored separately from the dashboard audit feed. Each record includes `challenge`, `expectedResponse`, `actualResponse`, `matched`, and `timestamp`; a spoof test should have different response values and `matched: false`.
+
+`docker compose down` preserves both stores. `docker compose down -v` removes the named audit database volume; back up the data before using it. Fleet DB and CRP files are directly accessible under the repository's `data/` folder.
+
 ## Architecture Diagrams
 
 ### 1. Component-Level Architecture

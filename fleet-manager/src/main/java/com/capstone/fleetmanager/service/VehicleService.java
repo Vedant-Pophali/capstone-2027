@@ -16,6 +16,8 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -56,6 +58,12 @@ public class VehicleService {
     }
 
     public VehicleResponse createVehicle(VehicleRequest request) {
+        if (!Set.of("101", "102", "103", "104", "105").contains(request.getId())) {
+            throw new IllegalArgumentException("Vehicle ID must be one of the enrolled PUF profiles: 101-105");
+        }
+        if (vehicleRepository.count() >= 5) {
+            throw new IllegalArgumentException("The local PUF fleet is limited to five vehicles");
+        }
         if (vehicleRepository.existsById(request.getId())) {
             throw new IllegalArgumentException("Vehicle already exists: " + request.getId());
         }
@@ -81,6 +89,15 @@ public class VehicleService {
 
         log.info("Vehicle created: {}", saved.getId());
         return response;
+    }
+
+    public Map<String, Object> runPufTest(String id, boolean tamperResponse) {
+        if (!vehicleRepository.existsById(id)) throw new VehicleNotFoundException(id);
+        try {
+            return containerOrchestrator.runPufTest(id, tamperResponse);
+        } catch (Exception e) {
+            throw new ContainerOperationException("PUF validation failed to run for vehicle " + id, e);
+        }
     }
 
     public VehicleResponse updateVehicle(String id, VehicleRequest request) {

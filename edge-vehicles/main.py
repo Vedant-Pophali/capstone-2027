@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from src.security.puf_simulator import VehiclePUF
 from src.core.state_machine import RedundantStateMachine, HandshakeState
 from src.security.crypto_signer import CryptographicSigner
@@ -56,6 +57,10 @@ class VehicleNode:
 
             # 2. Compute Hardware Response to the Cloud Challenge
             _, response = self.puf_module.get_response(cloud_challenge)
+            if os.getenv("PUF_TAMPER_RESPONSE", "false").lower() == "true":
+                response = response.copy()
+                response[0] = 1.0 - response[0]
+                print("[TEST] Tampered PUF response enabled.")
             self.state_machine.transition_to(HandshakeState.RESPONSE_COMPUTED)
             self.state_machine.check_state()
 
@@ -65,7 +70,12 @@ class VehicleNode:
             
             # 3a. Send lightweight proof (signed heartbeat)
             proof_signature = CryptographicSigner.generate_signature({"heartbeat": cloud_challenge}, self.session_key)
-            if not self.adapter.send_proof(self.vehicle_id, cloud_challenge, proof_signature):
+            response_hex = CryptographicSigner.encode_response(response)
+            proof_result = self.adapter.send_proof(self.vehicle_id, cloud_challenge, proof_signature, response_hex)
+            if proof_result is None:
+                print("[!] Cloud PUF validation service is unavailable.")
+                return False
+            if not proof_result:
                 print("[!] Cloud gateway rejected the PUF proof. Unauthorized vehicle.")
                 return False
 
@@ -148,6 +158,11 @@ def main():
 
     if success and run_ota:
         node.run_ota_renewal()
+
+    if success and os.getenv("PUF_TEST_ONESHOT", "false").lower() != "true":
+        print("[*] Vehicle simulation is active. Pressing stop in Docker ends the simulation.")
+        while True:
+            time.sleep(60)
     
     if not success:
         sys.exit(1)

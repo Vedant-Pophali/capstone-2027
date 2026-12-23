@@ -11,6 +11,7 @@ import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.Map;
 
 /**
  * Docker-based implementation of the ContainerOrchestrator strategy.
@@ -29,12 +30,15 @@ public class DockerContainerOrchestrator implements ContainerOrchestrator {
 
     private final String imageName;
     private final String networkName;
+    private final String fleetManagerUrl;
 
     public DockerContainerOrchestrator(
             @Value("${orchestrator.image-name:capstone-2027-edge-vehicle-base}") String imageName,
-            @Value("${orchestrator.network-name:capstone-2027_default}") String networkName) {
+            @Value("${orchestrator.network-name:capstone-2027_default}") String networkName,
+            @Value("${orchestrator.fleet-manager-url:http://fleet-manager:8081/api}") String fleetManagerUrl) {
         this.imageName   = imageName;
         this.networkName = networkName;
+        this.fleetManagerUrl = fleetManagerUrl;
     }
 
     @Override
@@ -57,6 +61,8 @@ public class DockerContainerOrchestrator implements ContainerOrchestrator {
         cmd.addAll(List.of(
             "-e", "VEHICLE_ID=" + vehicleId,
             "-e", "PAYLOAD_TYPE=THREAT_ALERT",
+            "-e", "CLOUD_ADAPTER_TYPE=http",
+            "-e", "FLEET_MANAGER_URL=" + fleetManagerUrl,
             imageName
         ));
 
@@ -149,6 +155,45 @@ public class DockerContainerOrchestrator implements ContainerOrchestrator {
             log.warn("Failed to inspect container '{}': {}", containerName, e.getMessage());
             return "error";
         }
+    }
+
+    @Override
+    public Map<String, Object> runPufTest(String vehicleId, boolean tamperResponse) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of("docker", "run", "--rm"));
+        if (networkName != null && !networkName.isBlank()) {
+            cmd.addAll(List.of("--network", networkName));
+        }
+        cmd.addAll(List.of(
+                "-e", "VEHICLE_ID=" + vehicleId,
+                "-e", "CLOUD_ADAPTER_TYPE=http",
+                "-e", "FLEET_MANAGER_URL=" + fleetManagerUrl,
+                "-e", "PUF_TEST_ONESHOT=true",
+                "-e", "PUF_TAMPER_RESPONSE=" + tamperResponse,
+                imageName));
+
+        Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) output.append(line).append('\n');
+        }
+        boolean finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new ContainerOperationException("PUF validation timed out for vehicle " + vehicleId);
+        }
+
+        boolean authenticated = output.indexOf("Handshake Verified") >= 0;
+        boolean rejectionObserved = output.indexOf("Cloud gateway rejected the PUF proof.") >= 0;
+        boolean passed = tamperResponse ? !authenticated && rejectionObserved : authenticated;
+        return Map.of(
+                "vehicleId", vehicleId,
+                "scenario", tamperResponse ? "TAMPERED_RESPONSE" : "VALID_RESPONSE",
+                "authenticated", authenticated,
+                "rejectionObserved", rejectionObserved,
+                "passed", passed,
+                "containerExitCode", process.exitValue(),
+                "output", output.substring(Math.max(0, output.length() - 2000)));
     }
 
     private String readStream(Process process) {
