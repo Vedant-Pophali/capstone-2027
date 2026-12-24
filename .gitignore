@@ -46,10 +46,6 @@ Car hacking dataset/
 info/
 can_noniid_data
 PUF_CP_IDS_Dataset_Documentation.docx
-
-# Local cloud storage (encrypted weight payloads)
-local_cloud_storage/
-
 # ML Ephemeral Weights & Local Updates
 src/ml/models/local_update.pth
 local_update.pth
