@@ -32,6 +32,10 @@ public class ChallengeResponsePair {
     @Column(nullable = false, length = 512)
     private String expectedResponseHash;
 
+    /** Raw 32-bit response retained only for local simulation evidence export. */
+    @Column(length = 8)
+    private String expectedResponse;
+
     /**
      * "UNUSED" | "CONSUMED"
      */
@@ -45,6 +49,12 @@ public class ChallengeResponsePair {
         this.challenge = challenge;
         this.expectedResponseHash = expectedResponseHash;
         this.status = "UNUSED";
+    }
+
+    public ChallengeResponsePair(String vehicleId, String challenge, String expectedResponse,
+            String expectedResponseHash) {
+        this(vehicleId, challenge, expectedResponseHash);
+        this.expectedResponse = expectedResponse;
     }
 
     // --- Getters & Setters ---
@@ -61,6 +71,9 @@ public class ChallengeResponsePair {
     public void setExpectedResponseHash(String expectedResponseHash) {
         this.expectedResponseHash = expectedResponseHash;
     }
+
+    public String getExpectedResponse() { return expectedResponse; }
+    public void setExpectedResponse(String expectedResponse) { this.expectedResponse = expectedResponse; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

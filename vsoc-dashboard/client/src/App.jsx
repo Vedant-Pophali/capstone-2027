@@ -11,7 +11,7 @@ import FleetPage from './pages/FleetPage';
 import './index.css';
 
 function AppContent() {
-  const { vehicles, loading, error, connected, events, refetch } = useFleet();
+  const { vehicles, loading, error, connected, events, refetch, addVehicle } = useFleet();
 
   return (
     <Routes>
@@ -20,7 +20,7 @@ function AppContent() {
         <Route element={<Layout connected={connected} />}>
           <Route index element={<DashboardPage events={events} />} />
           <Route path="fleet" element={
-            <FleetPage vehicles={vehicles} loading={loading} onRefresh={refetch} />
+            <FleetPage vehicles={vehicles} loading={loading} error={error} onRefresh={refetch} onVehicleCreated={addVehicle} />
           } />
         </Route>
       </Route>

@@ -1,5 +1,7 @@
 package com.capstone.fleetmanager.orchestrator;
 
+import java.util.Map;
+
 /**
  * Strategy interface for container lifecycle management.
  * Implementations can target Docker, Kubernetes, or a mock runtime.
@@ -31,4 +33,7 @@ public interface ContainerOrchestrator {
      * @return status string (e.g. "running", "exited", "not_found")
      */
     String getStatus(String vehicleId);
+
+    /** Runs an isolated one-shot PUF validation against the enrolled vehicle profile. */
+    Map<String, Object> runPufTest(String vehicleId, boolean tamperResponse) throws Exception;
 }

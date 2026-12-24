@@ -686,6 +686,118 @@ tbody td {
   overflow: hidden;
 }
 
+.audit-trail {
+  margin-top: 20px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.audit-trail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.audit-trail-header h2 {
+  font-size: 1.07rem;
+  font-weight: 600;
+}
+
+.audit-trail-header p {
+  margin-top: 3px;
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+}
+
+.audit-event-list {
+  max-height: 510px;
+  overflow-y: auto;
+}
+
+.audit-event {
+  display: flex;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.audit-event:last-child {
+  border-bottom: none;
+}
+
+.audit-event-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: var(--radius-full);
+}
+
+.audit-event-icon.passed {
+  color: var(--color-success);
+  background: var(--color-success-bg);
+}
+
+.audit-event-icon.failed {
+  color: var(--color-danger);
+  background: var(--color-danger-bg);
+}
+
+.audit-event-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.audit-event-heading,
+.audit-event-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.audit-event-heading strong {
+  color: var(--color-text-primary);
+  font-size: 0.82rem;
+}
+
+.audit-event-heading span,
+.audit-event-meta {
+  color: var(--color-text-secondary);
+  font-size: 0.76rem;
+}
+
+.audit-event-content p {
+  margin: 5px 0 7px;
+  color: var(--color-text-secondary);
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.audit-event-meta span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.audit-empty,
+.audit-error {
+  padding: 18px 20px;
+  color: var(--color-text-secondary);
+  font-size: 0.86rem;
+}
+
+.audit-error {
+  color: var(--color-danger);
+}
+
 .feed-header {
   padding: 16px 20px;
   border-bottom: 1px solid var(--color-border);

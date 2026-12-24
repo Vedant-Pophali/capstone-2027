@@ -1,15 +1,30 @@
 import React, { useState } from 'react';
-import { Plus, Car, Trash2, RefreshCw } from 'lucide-react';
+import { Plus, Car, Trash2, RefreshCw, ShieldCheck, ShieldAlert } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import Spinner from '../ui/Spinner';
 import { useToast } from '../../context/ToastContext';
 import { apiService } from '../../services/api';
 
-const FleetTable = ({ vehicles, loading, onRefresh, onOpenAddModal }) => {
+const FleetTable = ({ vehicles, loading, error, onRefresh, onOpenAddModal }) => {
   const { addToast } = useToast();
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [testing, setTesting] = useState(null);
+
+  const handlePufTest = async (vehicleId, tamperResponse) => {
+    setTesting(`${vehicleId}-${tamperResponse}`);
+    try {
+      const result = await apiService.runPufTest(vehicleId, tamperResponse);
+      addToast(result.passed
+        ? `${result.scenario === 'TAMPERED_RESPONSE' ? 'Spoof rejected' : 'PUF authentication passed'} for #${vehicleId}`
+        : `PUF validation failed for #${vehicleId}`, result.passed ? 'success' : 'error');
+    } catch (err) {
+      addToast(err.message || 'PUF validation could not run', 'error');
+    } finally {
+      setTesting(null);
+    }
+  };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
@@ -58,7 +73,7 @@ const FleetTable = ({ vehicles, loading, onRefresh, onOpenAddModal }) => {
               <RefreshCw size={16} />
               <span>Refresh</span>
             </button>
-            <button className="btn btn-primary" onClick={onOpenAddModal}>
+            <button className="btn btn-primary" onClick={onOpenAddModal} disabled={vehicles.length >= 5}>
               <Plus size={16} />
               <span>Add Vehicle</span>
             </button>
@@ -67,6 +82,12 @@ const FleetTable = ({ vehicles, loading, onRefresh, onOpenAddModal }) => {
 
         {loading && vehicles.length === 0 ? (
           <Spinner label="Loading fleet data..." />
+        ) : error ? (
+          <div className="empty-state" role="alert">
+            <h3>Fleet data could not be loaded</h3>
+            <p>{error}</p>
+            <button className="btn btn-secondary" onClick={onRefresh}>Try again</button>
+          </div>
         ) : vehicles.length === 0 ? (
           <div className="empty-state">
             <Car className="empty-state-icon" />
@@ -107,6 +128,24 @@ const FleetTable = ({ vehicles, loading, onRefresh, onOpenAddModal }) => {
                   <td className="cell-mono">{formatContainerId(vehicle.containerId)}</td>
                   <td>{formatDate(vehicle.createdAt)}</td>
                   <td className="cell-actions">
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => handlePufTest(vehicle.id, false)}
+                      disabled={testing !== null}
+                      title="Run a valid PUF authentication test"
+                    >
+                      <ShieldCheck size={15} />
+                      <span>{testing === `${vehicle.id}-false` ? 'Checking…' : 'PUF check'}</span>
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => handlePufTest(vehicle.id, true)}
+                      disabled={testing !== null}
+                      title="Run a tampered response rejection test"
+                    >
+                      <ShieldAlert size={15} />
+                      <span>{testing === `${vehicle.id}-true` ? 'Testing…' : 'Spoof test'}</span>
+                    </button>
                     <button
                       className="btn btn-danger"
                       onClick={() => setDeleteTarget(vehicle.id)}

@@ -6,6 +6,11 @@ import numpy as np
 
 class CryptographicSigner:
     @staticmethod
+    def encode_response(puf_response):
+        """Return the 32 response bits in the same big-endian hex form as the Verilog CSV."""
+        return np.packbits((puf_response > 0).astype(int)).tobytes().hex()
+
+    @staticmethod
     def derive_session_key(puf_response):
         response_bytes = np.packbits((puf_response > 0).astype(int)).tobytes()
         return hashlib.sha256(response_bytes).hexdigest()

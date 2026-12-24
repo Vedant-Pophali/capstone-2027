@@ -44,6 +44,9 @@ public class PufAuthController {
             return ResponseEntity.badRequest().body(Map.of("error", "vehicleId is required"));
         }
         log.info("[PufAuth] Join request from vehicle: {}", vehicleId);
+        if (!vehicleId.matches("10[1-5]")) {
+            return ResponseEntity.ok(Map.of("status", "rejected", "reason", "Vehicle is not enrolled in the five-car PUF fleet."));
+        }
         Map<String, Object> result = pufAuthService.requestJoin(vehicleId);
         return ResponseEntity.ok(result);
     }
@@ -56,16 +59,27 @@ public class PufAuthController {
     @PostMapping("/verify")
     public ResponseEntity<Map<String, Object>> verify(@RequestBody Map<String, Object> body) {
         String vehicleId = (String) body.get("vehicleId");
-        int challenge = ((Number) body.get("challenge")).intValue();
+        Object challengeValue = body.get("challenge");
+        String challenge = challengeValue == null ? null : challengeValue.toString();
         String signature = (String) body.get("signature");
+        String responseHex = (String) body.get("responseHex");
 
-        if (vehicleId == null || signature == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "vehicleId and signature are required"));
+        if (vehicleId == null || challenge == null || signature == null || responseHex == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "vehicleId, challenge, signature, and responseHex are required"));
         }
 
-        boolean verified = pufAuthService.verifyProof(vehicleId, challenge, signature);
+        boolean verified = pufAuthService.verifyProof(vehicleId, challenge, signature, responseHex);
         log.info("[PufAuth] Verify result for vehicle {}: {}", vehicleId, verified);
         return ResponseEntity.ok(Map.of("verified", verified));
+    }
+
+    /** Acknowledges a vehicle envelope after the PUF gate has opened. */
+    @PostMapping("/ingest")
+    public ResponseEntity<Map<String, Object>> ingest(@RequestBody Map<String, Object> envelope) {
+        if (envelope.get("vehicle_id") == null || envelope.get("payload_id") == null) {
+            return ResponseEntity.badRequest().body(Map.of("accepted", false, "reason", "Invalid payload envelope"));
+        }
+        return ResponseEntity.ok(Map.of("accepted", true, "payloadId", envelope.get("payload_id")));
     }
 
     /**
