@@ -1,6 +1,7 @@
 package com.capstone.fleetmanager.controller;
 
 import com.capstone.fleetmanager.service.PufAuthService;
+import com.capstone.fleetmanager.service.SubmissionService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,9 +27,11 @@ public class PufAuthController {
     private static final Logger log = LoggerFactory.getLogger(PufAuthController.class);
 
     private final PufAuthService pufAuthService;
+    private final SubmissionService submissionService;
 
-    public PufAuthController(PufAuthService pufAuthService) {
+    public PufAuthController(PufAuthService pufAuthService, SubmissionService submissionService) {
         this.pufAuthService = pufAuthService;
+        this.submissionService = submissionService;
     }
 
     /**
@@ -73,13 +76,13 @@ public class PufAuthController {
         return ResponseEntity.ok(Map.of("verified", verified));
     }
 
-    /** Acknowledges a vehicle envelope after the PUF gate has opened. */
+    /** Accepts and persists a vehicle submission envelope via the authoritative SubmissionService. */
     @PostMapping("/ingest")
     public ResponseEntity<Map<String, Object>> ingest(@RequestBody Map<String, Object> envelope) {
         if (envelope.get("vehicle_id") == null || envelope.get("payload_id") == null) {
             return ResponseEntity.badRequest().body(Map.of("accepted", false, "reason", "Invalid payload envelope"));
         }
-        return ResponseEntity.ok(Map.of("accepted", true, "payloadId", envelope.get("payload_id")));
+        return ResponseEntity.ok(submissionService.receiveSubmission(envelope));
     }
 
     /**

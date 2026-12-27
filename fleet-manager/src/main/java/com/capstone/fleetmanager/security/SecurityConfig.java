@@ -56,13 +56,10 @@ public class SecurityConfig {
                         // --- Public auth endpoints ---
                         .requestMatchers("/api/auth/**").permitAll()
 
-<<<<<<< HEAD
-                        // --- PUF hardware authentication & CRP enrollment ---
-                        .requestMatchers("/api/puf/**").permitAll()
-=======
                         // Vehicle containers authenticate with their enrolled PUF CRPs.
                         .requestMatchers("/api/puf/join", "/api/puf/verify", "/api/puf/ingest").permitAll()
->>>>>>> origin/main
+                        .requestMatchers(HttpMethod.POST, "/api/submissions", "/api/submissions/*/refresh").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/submissions/*", "/api/submissions/*/history").permitAll()
 
                         // --- Dashboard: read-only, public ---
                         .requestMatchers(HttpMethod.GET, "/api/dashboard/**").permitAll()

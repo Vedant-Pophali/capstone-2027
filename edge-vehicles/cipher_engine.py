@@ -1,102 +1,92 @@
 """
-Cipher Engine: AES-256-GCM Authenticated Encryption for .pth Weight Files.
+Cipher Engine: AES-256-GCM Authenticated Encryption for model weight / share payloads.
 
-Implements the mentor-specified "Weight -> Ciphers" pipeline.
-Consumes the session_key produced by the PUF layer (which we do NOT modify).
-Provides encrypt/decrypt for raw binary blobs (PyTorch .pth state dicts).
+Consumes a hex session key (from the PUF auth layer or a future per-party ECDH exchange)
+and derives a domain-separated 256-bit AES key via HKDF-SHA256 bound to nonces,
+recipient_id (e.g. cloud_gateway or smpc_party_0), and FL round_id.
 """
-import os
 import base64
-import json
+import hashlib
+import os
+from typing import Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes
 
 
-def derive_aes_key(session_key_hex: str, nonce_ecu: str, nonce_cloud: str) -> bytes:
+def derive_aes_key(
+    session_key_hex: str,
+    nonce_ecu: str,
+    nonce_cloud: str,
+    recipient_id: str = "cloud_gateway",
+    round_id: int = 0,
+    purpose: str = "weights-aead",
+) -> bytes:
     """
-    Derives a 256-bit AES key from the PUF session key using HKDF.
-    
-    K_aes = HKDF-SHA256(ikm=session_key || nonce_ecu || nonce_cloud)
-    
-    This follows the mentor's specification:
-        K_session = HKDF(R_i || Nonce_ECU || Nonce_Cloud)
-    
-    We receive session_key_hex from CryptographicSigner.derive_session_key()
-    which is already derived from R_i. We further stretch it with HKDF + nonces
-    to produce a proper AES-256 key with forward secrecy per round.
+    Derives a 256-bit AES key via RFC 5869 HKDF-SHA256:
+        salt = SHA256(nonce_ecu || ":" || nonce_cloud)
+        ikm  = bytes(session_key_hex)
+        info = "puf-keysnn-aes256-gcm|<purpose>|<recipient_id>|round=<round_id>"
+
+    NOTE: Varying nonces provides per-message key separation, NOT forward secrecy.
+    True forward secrecy requires an ephemeral key exchange (e.g. X25519 ECDH) feeding ikm.
     """
-    ikm = bytes.fromhex(session_key_hex) + nonce_ecu.encode() + nonce_cloud.encode()
-    
+    ikm = bytes.fromhex(session_key_hex)
+    salt = hashlib.sha256(f"{nonce_ecu}:{nonce_cloud}".encode("utf-8")).digest()
+    info = f"puf-keysnn-aes256-gcm|{purpose}|{recipient_id}|round={round_id}".encode("utf-8")
+
     hkdf = HKDF(
         algorithm=hashes.SHA256(),
         length=32,  # 256-bit key for AES-256
-        salt=None,
-        info=b"puf-keysnn-aes256-gcm",
+        salt=salt,
+        info=info,
     )
     return hkdf.derive(ikm)
 
 
-def encrypt_weights(plaintext_bytes: bytes, aes_key: bytes) -> dict:
+def encrypt_weights(plaintext_bytes: bytes, aes_key: bytes, aad: Optional[bytes] = None) -> dict:
     """
-    Encrypts raw binary data (e.g., a .pth file read as bytes) using AES-256-GCM.
-    
-    Returns a dict containing:
-        - ciphertext_b64: base64-encoded ciphertext
-        - nonce_b64: base64-encoded 96-bit nonce (required for decryption)
-        - tag is included inside the ciphertext by AESGCM (last 16 bytes)
+    Encrypts raw binary data using AES-256-GCM.
+    When `aad` is provided, envelope metadata is cryptographically bound to the ciphertext tag.
+    Returns dict with base64-encoded ciphertext (+ 16B tag) and 96-bit nonce.
     """
     aesgcm = AESGCM(aes_key)
     nonce = os.urandom(12)  # 96-bit nonce for AES-GCM
-    
-    ciphertext = aesgcm.encrypt(nonce, plaintext_bytes, None)
-    
+    ciphertext = aesgcm.encrypt(nonce, plaintext_bytes, aad)
+
     return {
         "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii"),
         "nonce_b64": base64.b64encode(nonce).decode("ascii"),
     }
 
 
-def decrypt_weights(encrypted_payload: dict, aes_key: bytes) -> bytes:
+def decrypt_weights(encrypted_payload: dict, aes_key: bytes, aad: Optional[bytes] = None) -> bytes:
     """
     Decrypts an AES-256-GCM encrypted payload back to raw bytes.
-    
-    Raises cryptography.exceptions.InvalidTag if the ciphertext was
-    tampered with in transit (authenticated encryption guarantee).
+    Raises cryptography.exceptions.InvalidTag if ciphertext OR aad was tampered with.
     """
     aesgcm = AESGCM(aes_key)
-    
     ciphertext = base64.b64decode(encrypted_payload["ciphertext_b64"])
     nonce = base64.b64decode(encrypted_payload["nonce_b64"])
-    
-    return aesgcm.decrypt(nonce, ciphertext, None)
+    return aesgcm.decrypt(nonce, ciphertext, aad)
 
 
-def encrypt_pth_file(pth_path: str, aes_key: bytes) -> dict:
-    """
-    Convenience: reads a .pth file from disk, encrypts it, returns encrypted payload.
-    
-    Per ML team guidance: we wait for the file handle to be fully closed
-    by reading the entire file in one shot.
-    """
+def encrypt_pth_file(pth_path: str, aes_key: bytes, aad: Optional[bytes] = None) -> dict:
+    """Reads a .pth file in one shot, encrypts it, and returns the encrypted payload dict."""
     with open(pth_path, "rb") as f:
         raw_bytes = f.read()
-    
-    encrypted = encrypt_weights(raw_bytes, aes_key)
+
+    encrypted = encrypt_weights(raw_bytes, aes_key, aad=aad)
     encrypted["original_size_bytes"] = len(raw_bytes)
     encrypted["filename"] = os.path.basename(pth_path)
     return encrypted
 
 
-def decrypt_to_pth_file(encrypted_payload: dict, aes_key: bytes, output_path: str) -> str:
-    """
-    Convenience: decrypts an encrypted payload and writes the .pth file to disk.
-    Returns the output path.
-    """
-    raw_bytes = decrypt_weights(encrypted_payload, aes_key)
-    
+def decrypt_to_pth_file(encrypted_payload: dict, aes_key: bytes, output_path: str,
+                        aad: Optional[bytes] = None) -> str:
+    """Decrypts an encrypted payload and writes the bytes safely to `output_path`."""
+    raw_bytes = decrypt_weights(encrypted_payload, aes_key, aad=aad)
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "wb") as f:
         f.write(raw_bytes)
-    
     return output_path

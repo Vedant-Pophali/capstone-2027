@@ -9,10 +9,15 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Core PUF Authentication Service.
@@ -33,14 +38,19 @@ public class PufAuthService {
     /** Below this threshold, we trigger OTA re-enrollment for that vehicle. */
     private static final long OTA_THRESHOLD = 500;
 
+    /** Maximum lifetime of an issued join challenge before expiry. */
+    private static final Duration CHALLENGE_TTL = Duration.ofSeconds(60);
+
+    private record IssuedChallenge(String challenge, Instant issuedAt) {}
+
     private final CrpRepository crpRepository;
     private final AuditEventPublisher auditEventPublisher;
 
     /**
-     * In-memory map of active join sessions: vehicleId → issued challenge.
-     * We store the challenge issued in this round so we can verify it later.
+     * In-memory map of active join sessions: vehicleId -> issued challenge + timestamp.
+     * Expired entries are pruned to keep memory bounded and prevent stale challenge reuse.
      */
-    private final ConcurrentHashMap<String, String> activeSessionChallenges = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, IssuedChallenge> activeSessionChallenges = new ConcurrentHashMap<>();
 
     public PufAuthService(CrpRepository crpRepository, AuditEventPublisher auditEventPublisher) {
         this.crpRepository = crpRepository;
@@ -67,7 +77,8 @@ public class PufAuthService {
         }
 
         ChallengeResponsePair crp = crpOpt.get();
-        activeSessionChallenges.put(vehicleId, crp.getChallenge());
+        pruneExpiredChallenges(Instant.now());
+        activeSessionChallenges.put(vehicleId, new IssuedChallenge(crp.getChallenge(), Instant.now()));
 
         log.info("[PufAuth] Challenge issued to vehicle {}: {}", vehicleId, crp.getChallenge());
         auditEventPublisher.publishPufResult(vehicleId, "PUF_CHALLENGE_ISSUED", crp.getChallenge(), "enrolled challenge issued");
@@ -95,27 +106,28 @@ public class PufAuthService {
      */
     @Transactional
     public boolean verifyProof(String vehicleId, String challenge, String submittedSignature, String submittedResponse) {
-        String issuedChallenge = activeSessionChallenges.get(vehicleId);
+        Instant now = Instant.now();
+        pruneExpiredChallenges(now);
+        IssuedChallenge issued = activeSessionChallenges.get(vehicleId);
 
-        if (issuedChallenge == null || !issuedChallenge.equals(challenge)) {
-            log.warn("[PufAuth] Challenge mismatch for vehicle {}. Possible replay attack.", vehicleId);
-            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "challenge mismatch or replay");
+        if (issued == null || !issued.challenge().equals(challenge)) {
+            log.warn("[PufAuth] Challenge mismatch or expired for vehicle {}. Possible replay attack.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "challenge mismatch, expired, or replay");
+            return false;
+        }
+
+        if (submittedSignature == null || submittedSignature.isBlank()) {
+            log.warn("[PufAuth] Empty proof signature for vehicle {}.", vehicleId);
+            auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "missing proof signature");
             return false;
         }
 
         Optional<ChallengeResponsePair> crpOpt = crpRepository
-<<<<<<< HEAD
-                .findFirstByVehicleIdAndChallengeAndStatus(vehicleId, String.valueOf(challenge), "UNUSED");
+                .findFirstByVehicleIdAndChallengeAndStatus(vehicleId, challenge, "UNUSED");
 
         if (crpOpt.isEmpty()) {
             log.warn("[PufAuth] CRP for challenge {} not found during verify for vehicle {}.", challenge, vehicleId);
-=======
-                .findFirstByVehicleIdAndStatusOrderByIdAsc(vehicleId, "UNUSED");
-
-        if (crpOpt.isEmpty()) {
-            log.warn("[PufAuth] CRP not found during verify for vehicle {}.", vehicleId);
             auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge, "expected CRP unavailable");
->>>>>>> origin/main
             return false;
         }
 
@@ -136,14 +148,16 @@ public class PufAuthService {
             }
         }
 
-        // Reconstruct the expected HMAC signature as the Python edge node computed it:
-        // SHA256( JSON({"heartbeat": <challenge>}) + session_key )
+        // Reconstruct the expected RFC 2104 HMAC-SHA256 signature as computed by CryptographicSigner:
+        // HMAC-SHA256(key=bytes(expectedSessionKey), msg=canonical JSON({"heartbeat": <challenge>}))
         String payload = challenge.length() <= 10 && challenge.matches("[0-9]+")
-                ? "{\"heartbeat\": " + challenge + "}"
-                : "{\"heartbeat\": \"" + challenge + "\"}";
-        String expectedSignature = sha256Hex(payload + expectedSessionKey);
+                ? "{\"heartbeat\":" + challenge + "}"
+                : "{\"heartbeat\":\"" + challenge + "\"}";
+        String expectedSignature = hmacSha256Hex(expectedSessionKey, payload);
 
-        boolean signatureMatches = MessageDigest.isEqual(expectedSignature.getBytes(), submittedSignature.getBytes());
+        boolean signatureMatches = MessageDigest.isEqual(
+                expectedSignature.getBytes(StandardCharsets.UTF_8),
+                submittedSignature.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
         if (!responseMatches || !signatureMatches) {
             log.warn("[PufAuth] Signature mismatch for vehicle {}. Unauthorized.", vehicleId);
             auditEventPublisher.publishPufResult(vehicleId, "PUF_AUTH_FAILURE", challenge,
@@ -235,6 +249,23 @@ public class PufAuthService {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private void pruneExpiredChallenges(Instant now) {
+        Instant cutoff = now.minus(CHALLENGE_TTL);
+        activeSessionChallenges.entrySet().removeIf(entry -> entry.getValue().issuedAt().isBefore(cutoff));
+    }
+
+    static String hmacSha256Hex(String keyHex, String message) {
+        try {
+            byte[] keyBytes = HexFormat.of().parseHex(keyHex);
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(keyBytes, "HmacSHA256"));
+            byte[] digest = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SHA256 computation failed", e);
+        }
+    }
 
     private static String sha256Hex(String input) {
         try {

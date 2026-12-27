@@ -48,13 +48,33 @@ class CloudAdapter(ABC):
         """Sends the AES-GCM encrypted CRP batch to the cloud. Returns True on success."""
         pass
 
+    def submit_submission(self, submission_request: dict) -> dict:
+        """
+        Application-level submission handoff returning a structured ACK dict.
+        Subclasses override this for durable tracking and idempotent delivery.
+        """
+        return {
+            "ok": False,
+            "accepted": False,
+            "errorCode": "NOT_IMPLEMENTED",
+            "error": f"{self.__class__.__name__} does not implement submit_submission",
+        }
+
+    def get_submission_status(self, submission_id: str) -> dict:
+        """Query the authoritative cloud status for a previously submitted ID."""
+        return {
+            "ok": False,
+            "errorCode": "NOT_IMPLEMENTED",
+            "error": f"{self.__class__.__name__} does not implement get_submission_status",
+        }
+
 class MockCloudAdapter(CloudAdapter):
     """
     Mock Adapter for local testing and offline simulation.
     Validates payload structure and logs transmission locally.
     """
 
-    def __init__(self, endpoint_url: str = "mock://cloud-gateway"):
+    def __init__(self, endpoint_url: str = "mock://cloud-gateway", submission_service=None):
         self.endpoint_url = endpoint_url
         self.connected = False
         self.sent_count = 0
@@ -63,6 +83,11 @@ class MockCloudAdapter(CloudAdapter):
         except ImportError:
             from gateway_verifier import GatewaySecurityVerifier
         self.verifier = GatewaySecurityVerifier()
+        if submission_service is not None:
+            self.submission_service = submission_service
+        else:
+            from src.network.submission_contract import CloudSubmissionSubstituteService
+            self.submission_service = CloudSubmissionSubstituteService(db_path=":memory:")
 
     def connect(self) -> bool:
         self.connected = True
@@ -73,8 +98,13 @@ class MockCloudAdapter(CloudAdapter):
         if not self.connected:
             self.connect()
 
+        is_valid, msg = self.verifier.verify_envelope(secure_envelope)
+        if not is_valid:
+            logger.error(f"[MockCloudAdapter] Gateway rejected envelope {secure_envelope.get('payload_id')}: {msg}")
+            return False
+
         self.sent_count += 1
-        logger.info(f"[MockCloudAdapter] Secure Envelope #{self.sent_count} successfully transmitted to cloud:")
+        logger.info(f"[MockCloudAdapter] Secure Envelope #{self.sent_count} verified and transmitted to cloud:")
         logger.info(f"   Payload ID: {secure_envelope.get('payload_id')}")
         logger.info(f"   Vehicle ID: {secure_envelope.get('vehicle_id')}")
         logger.info(f"   Payload Type: {secure_envelope.get('payload_type')}")
@@ -87,11 +117,11 @@ class MockCloudAdapter(CloudAdapter):
         logger.info(f"[MockCloudAdapter] Ping sent: Requesting join for Vehicle ID {vehicle_id}")
         return self.verifier.request_join(vehicle_id)
 
-    def send_proof(self, vehicle_id: str, challenge: int, signature: str, response_hex: str = None) -> bool:
+    def send_proof(self, vehicle_id: str, challenge, signature: str, response_hex: str = None) -> bool:
         if not self.connected:
             self.connect()
         logger.info(f"[MockCloudAdapter] Proof sent: Submitting signed challenge for Verification")
-        return self.verifier.verify_proof(vehicle_id, challenge, signature)
+        return self.verifier.verify_proof(vehicle_id, challenge, signature, response_hex=response_hex)
 
     def request_ota_challenge_seeds(self, vehicle_id: str) -> list:
         import random
@@ -103,6 +133,23 @@ class MockCloudAdapter(CloudAdapter):
         logger.info(f"[MockCloudAdapter] OTA batch received for vehicle {vehicle_id} (encrypted, {len(encrypted_payload)} chars). Storing in mock DB.")
         return True
 
+    def submit_submission(self, submission_request: dict) -> dict:
+        if not self.connected:
+            self.connect()
+        try:
+            resp = self.submission_service.receive_submission(submission_request)
+            return {"ok": True, **resp}
+        except Exception as e:
+            return {"ok": False, "accepted": False, "errorCode": "MOCK_SUBMISSION_ERROR", "error": str(e)}
+
+    def get_submission_status(self, submission_id: str) -> dict:
+        if not self.connected:
+            self.connect()
+        resp = self.submission_service.get_submission(submission_id)
+        if resp is None:
+            return {"ok": False, "errorCode": "NOT_FOUND", "error": f"Submission {submission_id} not found"}
+        return {"ok": True, **resp}
+
 class HTTPRestAdapter(CloudAdapter):
     """
     HTTP REST Adapter transmitting envelopes via POST requests over HTTP/HTTPS.
@@ -110,8 +157,20 @@ class HTTPRestAdapter(CloudAdapter):
     """
 
     def __init__(self, endpoint_url: str = "http://localhost:8081/api", timeout: int = 10):
-        self.base_url = endpoint_url.rstrip("/")
-        self.endpoint_url = f"{self.base_url}/puf/ingest"
+        cleaned = endpoint_url.rstrip("/")
+        if cleaned.endswith("/puf/ingest"):
+            self.endpoint_url = cleaned
+            self.base_url = cleaned[: -len("/puf/ingest")]
+        elif cleaned.endswith("/ingest"):
+            self.endpoint_url = cleaned
+            self.base_url = cleaned[: -len("/ingest")]
+        else:
+            self.base_url = cleaned
+            self.endpoint_url = f"{self.base_url}/puf/ingest"
+        self.join_url = f"{self.base_url}/puf/join"
+        self.verify_url = f"{self.base_url}/puf/verify"
+        self.ota_url = f"{self.base_url}/puf/ota-renew"
+        self.submissions_url = f"{self.base_url}/submissions"
         self.timeout = timeout
         self.connected = False
 
@@ -147,9 +206,8 @@ class HTTPRestAdapter(CloudAdapter):
             return False
 
     def request_join(self, vehicle_id: str) -> dict:
-        url = f"{self.base_url}/puf/join"
         data_bytes = json.dumps({"vehicleId": vehicle_id}).encode("utf-8")
-        req = urllib.request.Request(url, data=data_bytes, headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(self.join_url, data=data_bytes, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read())
@@ -158,14 +216,15 @@ class HTTPRestAdapter(CloudAdapter):
             return {"status": "rejected", "reason": "Fleet Manager unavailable"}
 
     def send_proof(self, vehicle_id: str, challenge: str, signature: str, response_hex: str = None) -> Optional[bool]:
-        url = f"{self.base_url}/puf/verify"
-        data_bytes = json.dumps({
+        payload = {
             "vehicleId": vehicle_id,
             "challenge": challenge,
             "signature": signature,
-            "responseHex": response_hex,
-        }).encode("utf-8")
-        req = urllib.request.Request(url, data=data_bytes, headers={"Content-Type": "application/json"})
+        }
+        if response_hex is not None:
+            payload["responseHex"] = response_hex
+        data_bytes = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(self.verify_url, data=data_bytes, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 result = json.loads(resp.read())
@@ -186,11 +245,10 @@ class HTTPRestAdapter(CloudAdapter):
         return seeds
 
     def send_ota_batch(self, vehicle_id: str, encrypted_payload: str) -> bool:
-        ota_url = self.endpoint_url.replace("/ingest", "/puf/ota-renew").replace("8080", "8081")
         # We send the encrypted payload wrapped in a JSON envelope
         # The cloud-side decrypts it before inserting into SQLite
         data_bytes = json.dumps({"vehicleId": vehicle_id, "encryptedBatch": encrypted_payload}).encode('utf-8')
-        req = urllib.request.Request(ota_url, data=data_bytes, headers={'Content-Type': 'application/json'})
+        req = urllib.request.Request(self.ota_url, data=data_bytes, headers={'Content-Type': 'application/json'})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 result = json.loads(resp.read())
@@ -199,6 +257,76 @@ class HTTPRestAdapter(CloudAdapter):
         except Exception as e:
             logger.error(f"[HTTPRestAdapter] OTA batch send error: {e}")
             return False
+
+    def submit_submission(self, submission_request: dict) -> dict:
+        if not self.connected:
+            self.connect()
+        data_bytes = json.dumps(submission_request).encode("utf-8")
+        req = urllib.request.Request(
+            self.submissions_url,
+            data=data_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": str(submission_request.get("submissionId", "")),
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = json.loads(resp.read())
+                return {"ok": True, "statusCode": resp.status, **body}
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8")
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "accepted": False,
+                "statusCode": e.code,
+                "errorCode": f"HTTP_{e.code}",
+                "error": err_body or e.reason,
+                "retryable": e.code >= 500 or e.code == 429,
+            }
+        except urllib.error.URLError as e:
+            return {
+                "ok": False,
+                "accepted": False,
+                "errorCode": "CLOUD_UNAVAILABLE",
+                "error": str(e.reason),
+                "retryable": True,
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "accepted": False,
+                "errorCode": "SUBMISSION_TRANSPORT_ERROR",
+                "error": str(e),
+                "retryable": True,
+            }
+
+    def get_submission_status(self, submission_id: str) -> dict:
+        if not self.connected:
+            self.connect()
+        url = f"{self.submissions_url}/{submission_id}"
+        try:
+            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+                body = json.loads(resp.read())
+                return {"ok": True, "statusCode": resp.status, **body}
+        except urllib.error.HTTPError as e:
+            return {
+                "ok": False,
+                "statusCode": e.code,
+                "errorCode": f"HTTP_{e.code}",
+                "error": str(e.reason),
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "errorCode": "CLOUD_UNAVAILABLE",
+                "error": str(e),
+            }
 
 class WebSocketAdapter(CloudAdapter):
     """
@@ -285,7 +413,7 @@ class LocalStorageAdapter(CloudAdapter):
         logger.info(f"[LocalStorageAdapter] Local auth: Vehicle {vehicle_id} authorized for local storage")
         return {"status": "authorized", "challenge": random.randint(10000, 99999)}
 
-    def send_proof(self, vehicle_id: str, challenge: int, signature: str) -> bool:
+    def send_proof(self, vehicle_id: str, challenge, signature: str, response_hex: str = None) -> bool:
         logger.info(f"[LocalStorageAdapter] Local proof accepted for vehicle {vehicle_id}")
         return True
 
@@ -310,6 +438,39 @@ class LocalStorageAdapter(CloudAdapter):
             }, f, indent=2)
         logger.info(f"[LocalStorageAdapter] OTA batch stored locally for vehicle {vehicle_id} at: {ota_path}")
         return True
+
+    def submit_submission(self, submission_request: dict) -> dict:
+        if not self.connected:
+            self.connect()
+        sub_id = str(submission_request.get("submissionId", "unknown"))
+        vehicle_id = str(submission_request.get("vehicleId", "unknown"))
+        vehicle_dir = os.path.join(self.storage_dir, f"vehicle_{vehicle_id}", "submissions")
+        os.makedirs(vehicle_dir, exist_ok=True)
+        path = os.path.join(vehicle_dir, f"{sub_id}.json")
+        duplicate = os.path.exists(path)
+        if not duplicate:
+            with open(path, "w") as f:
+                json.dump({**submission_request, "status": "ACKNOWLEDGED"}, f, indent=2, default=str)
+        return {
+            "ok": True,
+            "accepted": True,
+            "duplicate": duplicate,
+            "submissionId": sub_id,
+            "correlationId": submission_request.get("correlationId"),
+            "vehicleId": vehicle_id,
+            "status": "ACKNOWLEDGED",
+        }
+
+    def get_submission_status(self, submission_id: str) -> dict:
+        if not os.path.exists(self.storage_dir):
+            return {"ok": False, "errorCode": "NOT_FOUND", "error": f"Submission {submission_id} not found"}
+        for name in os.listdir(self.storage_dir):
+            candidate = os.path.join(self.storage_dir, name, "submissions", f"{submission_id}.json")
+            if os.path.isfile(candidate):
+                with open(candidate, "r") as f:
+                    data = json.load(f)
+                return {"ok": True, **data}
+        return {"ok": False, "errorCode": "NOT_FOUND", "error": f"Submission {submission_id} not found"}
 
     def list_stored_envelopes(self, vehicle_id: str = None) -> list:
         """Lists all stored envelope files, optionally filtered by vehicle_id."""
