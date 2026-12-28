@@ -61,8 +61,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/submissions", "/api/submissions/*/refresh").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/submissions/*", "/api/submissions/*/history").permitAll()
 
-                        // --- Dashboard: read-only, public ---
-                        .requestMatchers(HttpMethod.GET, "/api/dashboard/**").permitAll()
+                        // --- Dashboard & operational probes ---
+                        .requestMatchers(HttpMethod.GET, "/api/dashboard/**", "/api/ops/health", "/api/ops/readiness").permitAll()
 
                         // --- WebSockets ---
                         .requestMatchers("/ws/**").permitAll()

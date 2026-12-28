@@ -2,13 +2,13 @@ services:
   audit-db:
     image: postgres:15-alpine
     environment:
-      POSTGRES_DB: auditdb
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: mysecretpassword
+      POSTGRES_DB: ${AUDIT_DB_NAME:-auditdb}
+      POSTGRES_USER: ${AUDIT_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${AUDIT_DB_PASSWORD:-mysecretpassword}
     volumes:
       - audit-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d auditdb"]
+      test: ["CMD-SHELL", "pg_isready -U ${AUDIT_DB_USER:-postgres} -d ${AUDIT_DB_NAME:-auditdb}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -17,14 +17,40 @@ services:
     build:
       context: ./audit-logger
     environment:
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://audit-db:5432/auditdb
-      - SPRING_DATASOURCE_USERNAME=postgres
-      - SPRING_DATASOURCE_PASSWORD=mysecretpassword
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://audit-db:5432/${AUDIT_DB_NAME:-auditdb}
+      - SPRING_DATASOURCE_USERNAME=${AUDIT_DB_USER:-postgres}
+      - SPRING_DATASOURCE_PASSWORD=${AUDIT_DB_PASSWORD:-mysecretpassword}
     depends_on:
       audit-db:
         condition: service_healthy
     ports:
       - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  fl-service:
+    build:
+      context: .
+      dockerfile: src/fl_service/Dockerfile
+    environment:
+      - FL_SERVICE_HOST=0.0.0.0
+      - FL_SERVICE_PORT=8085
+      - FL_STATE_DB=/app/data/fl_jobs.db
+      - FL_ARTIFACT_DIR=/app/data/artifacts/fl_runs
+      - FL_ML_DIR=/app/src/ml
+      - FL_DEFAULT_NUM_ROUNDS=${FL_DEFAULT_NUM_ROUNDS:-1}
+      - FL_DEFAULT_MIN_CLIENTS=${FL_DEFAULT_MIN_CLIENTS:-3}
+      - FL_DEFAULT_STRATEGY=${FL_DEFAULT_STRATEGY:-SecAggPlus}
+      - FL_SECAGG_NUM_SHARES=${FL_SECAGG_NUM_SHARES:-3}
+      - FL_SECAGG_RECONSTRUCTION_THRESHOLD=${FL_SECAGG_RECONSTRUCTION_THRESHOLD:-2}
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:8085:8085"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8085/api/fl/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   fleet-manager:
@@ -33,29 +59,40 @@ services:
     ports:
       - "8081:8081"
     environment:
-      # Override these in production with strong, randomly generated values.
-      # The secret must be at least 32 characters for HS256.
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET env var must be set. Copy .env.example to .env and fill in values.}
       - JWT_EXPIRATION_SECONDS=${JWT_EXPIRATION_SECONDS:-86400}
       - DEFAULT_ADMIN_USERNAME=${DEFAULT_ADMIN_USERNAME:-admin}
       - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:?DEFAULT_ADMIN_PASSWORD env var must be set.}
       - DEFAULT_ADMIN_ROLE=${DEFAULT_ADMIN_ROLE:-ADMIN}
-      # Docker image name for edge-vehicle containers.
-      # Must match the image tag produced by the edge-vehicle-base build below.
       - ORCHESTRATOR_IMAGE_NAME=capstone-2027-edge-vehicle-base
-      # Docker Compose creates a network named <project>_default; default project name = folder name.
       - ORCHESTRATOR_NETWORK_NAME=capstone-2027_default
       - FLEET_MANAGER_URL=http://fleet-manager:8081/api
       - AUDIT_SERVICE_URL=http://audit-logger:8080
       - PUF_CRP_FILE=/app/data/puf_crp_export.csv
+      - SMPC_MODE=${SMPC_MODE:-stub}
+      - SMPC_STUB_BEHAVIOR=${SMPC_STUB_BEHAVIOR:-ACCEPT_DELAYED}
+      - SMPC_SERVICE_URL=${SMPC_SERVICE_URL:-http://smpc-service:8090}
+      - FL_SERVICE_URL=${FL_SERVICE_URL:-http://fl-service:8085}
+      - FL_DEFAULT_NUM_ROUNDS=${FL_DEFAULT_NUM_ROUNDS:-1}
+      - FL_DEFAULT_MIN_CLIENTS=${FL_DEFAULT_MIN_CLIENTS:-3}
+      - FL_DEFAULT_STRATEGY=${FL_DEFAULT_STRATEGY:-SecAggPlus}
+      - FL_SECAGG_NUM_SHARES=${FL_SECAGG_NUM_SHARES:-3}
+      - FL_SECAGG_RECONSTRUCTION_THRESHOLD=${FL_SECAGG_RECONSTRUCTION_THRESHOLD:-2}
+      - ARTIFACT_STORAGE_DIR=/app/data/artifacts
+      - JOBS_RECOVER_ON_STARTUP=true
+      - SUBMISSION_RECONCILE_ON_STARTUP=true
     volumes:
-      # Mount Docker socket so Spring Boot can spin up containers dynamically
       - /var/run/docker.sock:/var/run/docker.sock
-      # Persist the SQLite DB to the host
       - ./data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8081/api/ops/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     depends_on:
       - audit-logger
+      - fl-service
 
   dashboard-client:
     build:
@@ -66,8 +103,6 @@ services:
       - fleet-manager
     restart: unless-stopped
 
-  # The edge-vehicle is built here so the image is available locally.
-  # The fleet-manager dynamically spins up instances of this image via Docker CLI.
   edge-vehicle-base:
     build:
       context: .
