@@ -190,7 +190,7 @@ class TestEnvelopeV2AndGatewayVerifier(unittest.TestCase):
         self.assertIn("metadata", msg.lower())
 
     def test_per_party_session_key_override(self):
-        party_key = "ab" * 32
+        party_key = os.urandom(32).hex()
         verifier = GatewaySecurityVerifier(session_keys={("101", "smpc_party_2"): party_key})
         env = SecurePayloadEnvelope.create(
             "101", "MODEL_SHARE", {"share": 1}, 123, party_key,
