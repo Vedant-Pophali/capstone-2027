@@ -1,0 +1,141 @@
+{
+  "local_record": {
+    "submission_id": "sub-ev-001",
+    "correlation_id": "corr-ev-001",
+    "vehicle_id": "101",
+    "payload_id": "da02fff3-2e8b-4ca9-aac9-943d8d3bc517",
+    "payload_type": "MODEL_UPDATE",
+    "recipient_id": "cloud_gateway",
+    "round_id": 3,
+    "local_status": "COMPLETED",
+    "cloud_status": "COMPLETED",
+    "smpc_job_id": "smpc-sub-sub-ev-001",
+    "result_ref": "smpc-substitute-result://round3/sub-ev-001",
+    "error_code": null,
+    "error_message": null,
+    "attempt_count": 1,
+    "envelope_json": null,
+    "created_at": "2026-12-25T13:11:35.212641+00:00",
+    "updated_at": "2026-12-25T13:11:35.315639+00:00"
+  },
+  "local_events": [
+    {
+      "id": 1,
+      "submission_id": "sub-ev-001",
+      "from_status": null,
+      "to_status": "CREATED",
+      "detail": "correlation_id=corr-ev-001",
+      "timestamp": "2026-12-25T13:11:35.212641+00:00"
+    },
+    {
+      "id": 2,
+      "submission_id": "sub-ev-001",
+      "from_status": "CREATED",
+      "to_status": "HANDOFF_IN_PROGRESS",
+      "detail": "Initiating handoff to cloud",
+      "timestamp": "2026-12-25T13:11:35.226698+00:00"
+    },
+    {
+      "id": 3,
+      "submission_id": "sub-ev-001",
+      "from_status": "HANDOFF_IN_PROGRESS",
+      "to_status": "PROCESSING",
+      "detail": "cloud_status=PROCESSING",
+      "timestamp": "2026-12-25T13:11:35.288322+00:00"
+    },
+    {
+      "id": 4,
+      "submission_id": "sub-ev-001",
+      "from_status": "PROCESSING",
+      "to_status": "COMPLETED",
+      "detail": "cloud_status=COMPLETED",
+      "timestamp": "2026-12-25T13:11:35.315639+00:00"
+    }
+  ],
+  "cloud_record": {
+    "accepted": true,
+    "duplicate": false,
+    "submissionId": "sub-ev-001",
+    "correlationId": "corr-ev-001",
+    "vehicleId": "101",
+    "payloadId": "da02fff3-2e8b-4ca9-aac9-943d8d3bc517",
+    "payloadType": "MODEL_UPDATE",
+    "recipientId": "cloud_gateway",
+    "roundId": 3,
+    "status": "COMPLETED",
+    "duplicateCount": 1,
+    "attemptCount": 1,
+    "smpcJobId": "smpc-sub-sub-ev-001",
+    "smpcStatus": "COMPLETED",
+    "resultRef": "smpc-substitute-result://round3/sub-ev-001",
+    "errorCode": null,
+    "errorMessage": null,
+    "retryable": false,
+    "createdAt": "2026-12-25T13:11:35.243743+00:00",
+    "acknowledgedAt": "2026-12-25T13:11:35.243743+00:00",
+    "handoffAt": "2026-12-25T13:11:35.254886+00:00",
+    "completedAt": "2026-12-25T13:11:35.302139+00:00",
+    "updatedAt": "2026-12-25T13:11:35.328637+00:00"
+  },
+  "cloud_history": [
+    {
+      "id": 1,
+      "submission_id": "sub-ev-001",
+      "from_status": null,
+      "to_status": "RECEIVED",
+      "actor": "vehicle:101",
+      "detail": "correlationId=corr-ev-001",
+      "timestamp": "2026-12-25T13:11:35.243743+00:00"
+    },
+    {
+      "id": 2,
+      "submission_id": "sub-ev-001",
+      "from_status": "RECEIVED",
+      "to_status": "ACKNOWLEDGED",
+      "actor": "cloud-sub",
+      "detail": "Durable receipt persisted",
+      "timestamp": "2026-12-25T13:11:35.243743+00:00"
+    },
+    {
+      "id": 3,
+      "submission_id": "sub-ev-001",
+      "from_status": "ACKNOWLEDGED",
+      "to_status": "PROCESSING_REQUESTED",
+      "actor": "cloud-sub",
+      "detail": "Handoff attempt 1",
+      "timestamp": "2026-12-25T13:11:35.254886+00:00"
+    },
+    {
+      "id": 4,
+      "submission_id": "sub-ev-001",
+      "from_status": "PROCESSING_REQUESTED",
+      "to_status": "PROCESSING",
+      "actor": "smpc-handoff",
+      "detail": "smpcStatus=ACCEPTED",
+      "timestamp": "2026-12-25T13:11:35.277465+00:00"
+    },
+    {
+      "id": 5,
+      "submission_id": "sub-ev-001",
+      "from_status": "PROCESSING",
+      "to_status": "COMPLETED",
+      "actor": "smpc-poll",
+      "detail": "resultRef=smpc-substitute-result://round3/sub-ev-001",
+      "timestamp": "2026-12-25T13:11:35.302139+00:00"
+    },
+    {
+      "id": 6,
+      "submission_id": "sub-ev-001",
+      "from_status": "COMPLETED",
+      "to_status": "COMPLETED",
+      "actor": "cloud-sub",
+      "detail": "Duplicate received (1)",
+      "timestamp": "2026-12-25T13:11:35.328637+00:00"
+    }
+  ],
+  "duplicate_response": {
+    "duplicate": true,
+    "duplicateCount": 1,
+    "status": "COMPLETED"
+  }
+}

@@ -1,7 +1,32 @@
 import torch
 import torch.nn as nn
-import snntorch as snn
-from snntorch import surrogate
+
+try:
+    import snntorch as snn
+    from snntorch import surrogate
+    HAS_SNNTORCH = True
+except ImportError:
+    HAS_SNNTORCH = False
+
+class FallbackLIF(nn.Module):
+    """Pure PyTorch Leaky Integrate-and-Fire neuron when snntorch is not installed."""
+    def __init__(self, beta=0.95, threshold=1.0):
+        super().__init__()
+        self.beta = beta
+        self.threshold = threshold
+
+    def init_leaky(self):
+        return torch.tensor(0.0)
+
+    def forward(self, cur, mem):
+        if not isinstance(mem, torch.Tensor) or mem.shape != cur.shape:
+            mem = torch.zeros_like(cur)
+        # Leaky membrane potential integration
+        mem = self.beta * mem + cur
+        spike = (mem >= self.threshold).float()
+        # Reset membrane potential on spike
+        mem = mem * (1.0 - spike)
+        return spike, mem
 
 class TimingSNN(nn.Module):
     """
@@ -13,14 +38,18 @@ class TimingSNN(nn.Module):
         
         # Leaky Integrate-and-Fire parameters
         self.beta = 0.95
-        spike_grad = surrogate.fast_sigmoid(slope=25)
         
         # 1D input (IAT) to 1 output neuron
         self.fc = nn.Linear(1, 1)
         # Calibrate baseline weights for steady state firing rhythm
         self.fc.weight.data.fill_(1.2)
         self.fc.bias.data.fill_(0.1)
-        self.lif = snn.Leaky(beta=self.beta, spike_grad=spike_grad)
+        
+        if HAS_SNNTORCH:
+            spike_grad = surrogate.fast_sigmoid(slope=25)
+            self.lif = snn.Leaky(beta=self.beta, spike_grad=spike_grad)
+        else:
+            self.lif = FallbackLIF(beta=self.beta)
         
     def forward(self, x):
         # x is the sequence of IATs. 

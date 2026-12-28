@@ -4,8 +4,10 @@ import torch.optim as optim
 import sys
 import os
 
-# Ensure we can import from siblings in src/ml
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ml_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ml_dir not in sys.path:
+    sys.path.append(ml_dir)
+
 from stage1.cnn1d import CAN1DCNN
 from stage2.snn import TimingSNN
 
@@ -14,18 +16,23 @@ print("\n=== PUF-CP-IDS: Zero-Day Orchestrator Pipeline ===")
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Device: {device}")
 
-# 1. Load Pretrained Global CNN Model (Stage 1)
-print("[1] Loading Federated Global CNN Model (Stage 1)...")
-model = CAN1DCNN(num_features=11, num_classes=10)
-global_model_path = r'e:\capstone-2027\src\ml\models\stage1_cnn1d_model.pth'
+models_dir = os.path.join(ml_dir, "models")
+global_model_path = os.path.join(models_dir, "stage1_cnn1d_model.pth")
 if not os.path.exists(global_model_path):
-    global_model_path = r'e:\capstone-2027\src\ml\models\stage4_global_model.pth'
+    global_model_path = os.path.join(models_dir, "stage4_global_model.pth")
+
+# 1. Load Pretrained Global CNN Model (Stage 1)
+print(f"[1] Loading Federated Global CNN Model from {global_model_path}...")
+model = CAN1DCNN(num_features=11, num_classes=10)
 
 try:
-    model.load_state_dict(torch.load(global_model_path, map_location=device))
-    print(f"Loaded weights from {global_model_path}")
+    if os.path.exists(global_model_path):
+        model.load_state_dict(torch.load(global_model_path, map_location=device))
+        print(f"    Loaded baseline weights successfully from {global_model_path}")
+    else:
+        print("    Note: Checkpoint not found. Using initialized weights for simulation.")
 except Exception as e:
-    print(f"Warning: Could not load model checkpoint ({e}). Using initialized weights for simulation.")
+    print(f"    Warning: Could not load model checkpoint ({e}). Using initialized weights for simulation.")
 
 # 2. Instantiate Stage 2 Unsupervised SNN (Timing Anomaly Detector)
 print("[2] Initializing Stage 2 TimingSNN Anomaly Detector...")
@@ -132,13 +139,17 @@ with torch.no_grad():
     new_pred = torch.argmax(model(sample_test), dim=1).item()
     print(f"\n[Verification] Re-evaluating Zero-Day payload: Prediction is now Class {new_pred} (Class 10 = Zero-Day)")
 
-# Save the newly adapted weights to local_update.pth for Federated Learning transmission
-models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'models')
+# Persist the adapted model checkpoint
 os.makedirs(models_dir, exist_ok=True)
-save_update_path = os.path.join(models_dir, 'local_update.pth')
-torch.save(model.state_dict(), save_update_path)
-print(f"\n[Export] Local adapted weights saved to: {save_update_path}")
+adapted_save_path = os.path.join(models_dir, "stage4_zero_day_adapted.pth")
+torch.save(model.state_dict(), adapted_save_path)
 
-print("\n[6] SUCCESS: Stage 1 CNN adapted to newly discovered Zero-Day attack!")
-print("The edge device is now immunized and ready to transmit updated weights in the next FL round.")
+# Also save to local_update.pth for Federated Learning transmission
+save_update_path = os.path.join(models_dir, "local_update.pth")
+torch.save(model.state_dict(), save_update_path)
+
+print(f"\n[6] SUCCESS: Stage 1 CNN adapted to newly discovered Zero-Day attack!")
+print(f"    Adapted weights saved to: {adapted_save_path}")
+print(f"    Local FL update saved to: {save_update_path}")
+print("The edge device is now immunized and ready to transmit updated feature extractors to the Federated Server.")
 print("===================================================================================\n")

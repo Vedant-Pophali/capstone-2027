@@ -18,6 +18,8 @@ target/
 # Python
 __pycache__/
 *.py[cod]
+*.pyc
+*.pyo
 *$py.class
 .venv/
 venv/
@@ -50,5 +52,4 @@ src/ml/models/local_update.pth
 local_update.pth
 *.pth.tar
 *.ckpt
-*.log
 scratch/

@@ -1,3 +1,8 @@
+"""
+Stage 1: Global CAN 1D-CNN Baseline Training
+Trains a robust 1D-CNN across non-IID vehicular CAN datasets.
+"""
+
 import os
 import glob
 import pandas as pd
@@ -18,10 +23,10 @@ class GlobalCANDataset(Dataset):
         self.file_path = file_path
         self.window_size = window_size
         
-        # User Request: Take EXACTLY the first 10,000 rows from EACH csv file
+        # Take up to the first 10,000 rows from each csv file
         try:
             self.data = pd.read_csv(file_path, nrows=10000)
-        except Exception as e:
+        except Exception:
             self.data = pd.DataFrame()
             
         if self.data.empty or len(self.data) < window_size:
@@ -82,12 +87,14 @@ def main():
         'interval-attacks': 9
     }
     
-    dataset_dir = r"e:\capstone-2027\can_noniid_data"
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    default_dataset = os.path.join(repo_root, "can_noniid_data")
+    dataset_dir = os.getenv("CAN_DATASET_DIR", default_dataset)
     csv_files = glob.glob(os.path.join(dataset_dir, "**", "*.csv"), recursive=True)
-    print(f"Found {len(csv_files)} CSV files across all vehicles and attack types.")
+    print(f"Found {len(csv_files)} CSV files across all vehicles and attack types at: {dataset_dir}")
     
     all_datasets = []
-    # Build the Massive Dataset
+    # Build the Dataset
     for file_path in tqdm(csv_files, desc="Parsing Datasets (10,000 rows each)"):
         parent_folder = os.path.basename(os.path.dirname(file_path))
         label = label_map.get(parent_folder, 0)
@@ -96,6 +103,10 @@ def main():
         if len(ds) > 0:
             all_datasets.append(ds)
             
+    if not all_datasets:
+        print(f"[!] Warning: No datasets found at {dataset_dir}. Skipping training loop.")
+        return
+
     combined_dataset = ConcatDataset(all_datasets)
     print(f"\nTotal robust sequences ready for training: {len(combined_dataset)}")
     
@@ -140,8 +151,9 @@ def main():
         print(f"==> Epoch {epoch+1} Complete | Average Loss: {total_loss/len(dataloader):.4f} | Accuracy: {acc:.2f}%\n")
         
     # Save the robust model
-    os.makedirs(r"e:\capstone-2027\src\ml\models", exist_ok=True)
-    save_path = r"e:\capstone-2027\src\ml\models\stage1_cnn1d_model.pth"
+    models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
+    os.makedirs(models_dir, exist_ok=True)
+    save_path = os.path.join(models_dir, "stage1_cnn1d_model.pth")
     torch.save(model.state_dict(), save_path)
     print(f"SUCCESS: Robust Baseline Model saved to {save_path}")
 

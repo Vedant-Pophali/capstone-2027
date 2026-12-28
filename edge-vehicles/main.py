@@ -1,43 +1,79 @@
 import os
+import signal
 import sys
 import time
-from src.security.puf_simulator import VehiclePUF
+from typing import Optional
+
+from src.core.config import VehicleConfig
 from src.core.state_machine import RedundantStateMachine, HandshakeState
+from src.core.submission_coordinator import SubmissionCoordinator
+from src.core.submission_store import LocalSubmissionStore
+from src.security.puf_simulator import VehiclePUF
 from src.security.crypto_signer import CryptographicSigner
 from src.security.secure_envelope import SecurePayloadEnvelope
 from src.security.ota_handler import OTAReenrollmentHandler
 from src.network.cloud_adapter import AdapterFactory
 from src.network.payload_factory import PayloadFactory
 
+
+_SHUTDOWN_REQUESTED = False
+
+
+def _handle_shutdown(signum, _frame):
+    global _SHUTDOWN_REQUESTED
+    print(f"\n[*] Shutdown signal ({signum}) received. Exiting cleanly...")
+    _SHUTDOWN_REQUESTED = True
+
+
 class VehicleNode:
     """
     Decoupled orchestrator for a single Edge Vehicle.
-    Allows instantiating multiple independent simulated vehicles at scale.
+    Supports independent standalone execution and isolated multi-vehicle instances.
 
-    Security model:
-      - PUF handshake MUST complete (reach VERIFIED state) before any telemetry is sent.
-      - The Gating Mechanism is enforced by a hard state check; if the state machine
-        is not in VERIFIED state, all ML payload construction is skipped entirely.
-      - OTA re-enrollment runs over the same session key, so the CRP batch is
-        always transmitted in an AES-256-GCM encrypted tunnel.
+    Security & Lifecycle model:
+      - Configuration loaded via VehicleConfig (isolated per-vehicle local SQLite DB).
+      - PUF handshake MUST complete (reach VERIFIED 3/3 TMR state) before any submission.
+      - Submissions are persisted locally before handoff and reconciled against the cloud's
+        authoritative status on startup or retry.
     """
-    def __init__(self, vehicle_id: str, challenge_seed: int = 12345):
-        self.vehicle_id = vehicle_id
+
+    def __init__(
+        self,
+        vehicle_id: Optional[str] = None,
+        challenge_seed: int = 12345,
+        config: Optional[VehicleConfig] = None,
+        adapter=None,
+    ):
+        self.config = config or VehicleConfig.from_env(
+            {"vehicle_id": vehicle_id} if vehicle_id is not None else None
+        )
+        self.vehicle_id = self.config.vehicle_id
         self.challenge_seed = challenge_seed
         self.state_machine = RedundantStateMachine()
-        self.session_key = None  # Set after handshake; reused for OTA tunnel
+        self.session_key = None
 
-        # Temporarily set env var so VehiclePUF picks up the right seed.
+        # Ensure VehiclePUF reads the intended vehicle ID without leaking global env state.
         old_env = os.environ.get("VEHICLE_ID")
         os.environ["VEHICLE_ID"] = str(self.vehicle_id)
-        self.puf_module = VehiclePUF()
-        if old_env is not None:
-            os.environ["VEHICLE_ID"] = old_env
-            
-        self.adapter = AdapterFactory.create_adapter()
+        try:
+            self.puf_module = VehiclePUF()
+        finally:
+            if old_env is not None:
+                os.environ["VEHICLE_ID"] = old_env
+            elif "VEHICLE_ID" in os.environ:
+                del os.environ["VEHICLE_ID"]
+
+        self.adapter = adapter or AdapterFactory.create_adapter(
+            adapter_type=self.config.adapter_type,
+            endpoint_url=self.config.fleet_manager_url if self.config.adapter_type == "http" else None,
+        )
         self.adapter.connect()
 
-    def run(self, payload_type: str = "MODEL_UPDATE"):
+        self.submission_store = LocalSubmissionStore(self.config.submission_db_path)
+        self.submission_coordinator = SubmissionCoordinator(self.submission_store, self.adapter)
+
+    def run(self, payload_type: Optional[str] = None) -> bool:
+        payload_type = (payload_type or self.config.payload_type).upper()
         print(f"\n[*] Booting Edge Node for Vehicle ID: {self.vehicle_id}")
 
         try:
@@ -46,29 +82,27 @@ class VehicleNode:
             self.state_machine.transition_to(HandshakeState.CHALLENGE_ISSUED)
             self.state_machine.check_state()
 
-            # 1a. Send lightweight ping requesting to join
             join_resp = self.adapter.request_join(self.vehicle_id)
             if join_resp.get("status") != "authorized":
                 print(f"[!] Cloud gateway rejected the connection: {join_resp.get('reason')}")
                 return False
-                
+
             cloud_challenge = join_resp.get("challenge")
             print(f"[+] Received Challenge from Cloud: {cloud_challenge}")
 
-            # 2. Compute Hardware Response to the Cloud Challenge
+            # 2. Compute Hardware Response
             _, response = self.puf_module.get_response(cloud_challenge)
-            if os.getenv("PUF_TAMPER_RESPONSE", "false").lower() == "true":
+            if self.config.puf_tamper_response:
                 response = response.copy()
                 response[0] = 1.0 - response[0]
                 print("[TEST] Tampered PUF response enabled.")
             self.state_machine.transition_to(HandshakeState.RESPONSE_COMPUTED)
             self.state_machine.check_state()
 
-            # 3. Derive Per-Round Session Key (PUF-backed SHA-256)
+            # 3. Derive Per-Round Session Key & Sign Proof
             self.session_key = CryptographicSigner.derive_session_key(response)
             print(f"[+] Derived Hardware Session Key: {self.session_key[:12]}...")
-            
-            # 3a. Send lightweight proof (signed heartbeat)
+
             proof_signature = CryptographicSigner.generate_signature({"heartbeat": cloud_challenge}, self.session_key)
             response_hex = CryptographicSigner.encode_response(response)
             proof_result = self.adapter.send_proof(self.vehicle_id, cloud_challenge, proof_signature, response_hex)
@@ -84,29 +118,48 @@ class VehicleNode:
             print(f"[+] Handshake Verified (State: {current_state.name}). Vehicle hardware authenticated.")
             print("[*] Cloud issued secure command to begin heavy SNN training cycle.")
 
-            # ─────────────────────────────────────────────────────────────────
-            # GATING MECHANISM
-            # Hard assertion: if the state machine is not in VERIFIED state,
-            # we do NOT construct or transmit any ML payload whatsoever.
-            # The src/ml blackbox is never invoked until this gate is open.
-            # ─────────────────────────────────────────────────────────────────
+            # HARD GATE: Refuse submission unless TMR state machine confirms VERIFIED (3/3)
             if self.state_machine.check_state() != HandshakeState.VERIFIED:
                 print("[!] GATING MECHANISM: State not VERIFIED. Telemetry LOCKED. Shutting down.")
                 return False
 
-            print("[+] ✓ GATE OPEN — Hardware identity confirmed. Telemetry pipeline unlocked.")
+            print("[+] [OK] GATE OPEN -- Hardware identity confirmed. Telemetry pipeline unlocked.")
 
-            # 4. Construct Payload using Scalable Factory (Simulates SNN ML payload computation)
-            #    Note: PayloadFactory bridges to the ML pipeline; src/ml is never modified here.
+            # Reconcile any previously incomplete local submissions after restart
+            reconcile_summary = self.submission_coordinator.reconcile_incomplete()
+            if reconcile_summary["inspected"] > 0:
+                print(f"[*] Reconciled {reconcile_summary['inspected']} incomplete submission(s): {reconcile_summary}")
+
+            # 4. Real ML checkpoint path when PAYLOAD_TYPE=WEIGHT_FILE
+            candidate_paths = [
+                self.config.model_path,
+                os.path.join(os.path.dirname(__file__), "..", "src", "ml", "models", "stage4_zero_day_adapted.pth"),
+                os.path.join(os.path.dirname(__file__), "..", "src", "ml", "models", "stage4_global_model.pth"),
+                os.path.join(os.path.dirname(__file__), "..", "src", "ml", "models", "stage1_cnn1d_model.pth"),
+            ]
+            real_model_path = next((p for p in candidate_paths if p and os.path.exists(p)), None)
+
+            if payload_type == "WEIGHT_FILE" and real_model_path:
+                print(f"[*] Engaging SecurePipeline with real ML checkpoint: {real_model_path}")
+                print("[*] Flow: Local Weights -> Privacy Filter (DP) -> HKDF -> AES-256-GCM -> Secure Binary Envelope")
+                from secure_pipeline import SecurePipeline
+                pipeline = SecurePipeline()
+                return pipeline.process_weights(
+                    pth_path=real_model_path,
+                    session_key_hex=self.session_key,
+                    vehicle_id=self.vehicle_id,
+                    challenge_seed=cloud_challenge,
+                    adapter=self.adapter,
+                )
+
+            # 5. Construct signed v2.0 envelope
             raw_payload = PayloadFactory.build(payload_type)
-
-            # 5. Wrap into Secure Payload Envelope with Anti-Replay Nonce/Timestamp + HMAC Signature
             secure_envelope = SecurePayloadEnvelope.create(
                 vehicle_id=self.vehicle_id,
                 payload_type=payload_type,
                 payload_data=raw_payload,
                 challenge_seed=cloud_challenge,
-                session_key=self.session_key
+                session_key=self.session_key,
             )
 
             print("\n[+] Secure Envelope successfully constructed:")
@@ -115,26 +168,26 @@ class VehicleNode:
             print(f"    Timestamp    : {secure_envelope['timestamp']}")
             print(f"    HMAC Sig     : {secure_envelope['signature'][:16]}...")
 
-            # 6. Safe Transmission via Cloud Adapter Interface
-            print(f"\n[*] Transmitting secure payload to cloud via {self.adapter.__class__.__name__}...")
-            success = self.adapter.send(secure_envelope)
+            # 6. Persist locally and hand off via authoritative submission lifecycle
+            print(f"\n[*] Submitting envelope to cloud via {self.adapter.__class__.__name__}...")
+            record = self.submission_coordinator.submit_envelope(secure_envelope)
+            accepted = record["local_status"] in ("ACKNOWLEDGED", "PROCESSING", "COMPLETED", "DEPENDENCY_UNAVAILABLE")
 
-            if success:
-                print("[+] Payload transmission completed safely.")
+            if accepted:
+                print(
+                    f"[+] Submission tracked: id={record['submission_id']} "
+                    f"local={record['local_status']} cloud={record['cloud_status']}"
+                )
             else:
-                print("[!] Transmission failed on transport layer.")
-                
-            return success
+                print(f"[!] Submission handoff incomplete: {record['local_status']} ({record.get('error_message')})")
+
+            return accepted
 
         except SystemError as e:
             print(f"[!] SECURITY CRITICAL FAILURE: {e}")
             return False
 
     def run_ota_renewal(self) -> bool:
-        """
-        Triggers OTA re-enrollment using the session key from the last successful handshake.
-        Must be called after a successful run() to have a valid session_key.
-        """
         if self.session_key is None:
             print("[!] OTA renewal requires a valid session. Run handshake first.")
             return False
@@ -144,28 +197,36 @@ class VehicleNode:
             vehicle_id=self.vehicle_id,
             puf_module=self.puf_module,
             adapter=self.adapter,
-            session_key=self.session_key
+            session_key=self.session_key,
         )
         return handler.run()
 
+    def close(self):
+        self.submission_store.close()
+
+
 def main():
-    vehicle_id = os.getenv("VEHICLE_ID", "42")
-    payload_type = os.getenv("PAYLOAD_TYPE", "MODEL_UPDATE")
-    run_ota = os.getenv("RUN_OTA_RENEWAL", "false").lower() == "true"
-    
-    node = VehicleNode(vehicle_id=vehicle_id)
-    success = node.run(payload_type=payload_type)
+    signal.signal(signal.SIGTERM, _handle_shutdown)
+    signal.signal(signal.SIGINT, _handle_shutdown)
 
-    if success and run_ota:
-        node.run_ota_renewal()
+    config = VehicleConfig.from_env()
+    node = VehicleNode(config=config)
+    try:
+        success = node.run(payload_type=config.payload_type)
 
-    if success and os.getenv("PUF_TEST_ONESHOT", "false").lower() != "true":
-        print("[*] Vehicle simulation is active. Pressing stop in Docker ends the simulation.")
-        while True:
-            time.sleep(60)
-    
-    if not success:
-        sys.exit(1)
+        if success and config.run_ota_renewal:
+            node.run_ota_renewal()
+
+        if success and not config.oneshot:
+            print("[*] Vehicle simulation is active. Send SIGTERM/Ctrl+C to shut down cleanly.")
+            while not _SHUTDOWN_REQUESTED:
+                time.sleep(1)
+
+        if not success:
+            sys.exit(1)
+    finally:
+        node.close()
+
 
 if __name__ == "__main__":
-    main()
+    main()
